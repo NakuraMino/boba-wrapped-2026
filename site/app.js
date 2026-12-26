@@ -278,6 +278,10 @@
   const song = new Audio("song.wav");
   song.loop = true;
   song.preload = "none";
+  // Fetch the whole file so jumping to a line works even where the server can't send part of it.
+  fetch("song.wav").then(r => r.ok ? r.blob() : Promise.reject()).then(blob => {
+    if (song.paused && !song.currentTime) song.src = URL.createObjectURL(blob);
+  }).catch(() => {});
   // What the recording sings, with each line's start in seconds (from a Whisper transcription).
   const LINES = `Hey, who's thirsty?
 Me! Me! Me!
@@ -342,12 +346,20 @@ Hot boba tea!`.split("\n");
     theme: "sun", ms: 0,
     html: () => `<h2>Sing it with us</h2>
       ${tapping ? `<button class="start" data-tap>Tap to begin timing</button>` : ""}
-      <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map(l => `<p>${l}</p>`).join("")}</div>
-      <p class="hint">${tapping ? "Tap once to start the song, then once as each line starts." : "Tap Unmute to hear it."}</p>`,
+      <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map((l, i) => `<button data-line="${i}">${l}</button>`).join("")}</div>
+      <p class="hint">${tapping ? "Tap once to start the song, then once as each line starts." : "Tap a line to jump to it."}</p>`,
     run: el => {
       const box = $(".lyrics", el), tap = $("[data-tap]", el);
       // scrolling the words must not turn the page
       box.addEventListener("pointerdown", e => e.stopPropagation());
+      // tap a line: the song jumps there and plays
+      if (!tapping) box.addEventListener("click", e => {
+        const line = e.target.closest("[data-line]");
+        if (!line) return;
+        song.currentTime = times()[line.dataset.line];
+        setSound(true);
+        light(box, Number(line.dataset.line));
+      });
       followLyrics();
       if (tap) tap.onclick = () => {
         if (song.paused || taps.length === LINES.length) { taps = []; song.currentTime = 0; setSound(true); tap.textContent = "Tap: line 1"; return; }
