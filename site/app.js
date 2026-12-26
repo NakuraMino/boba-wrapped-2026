@@ -274,50 +274,80 @@
     run: el => countUp($("[data-count]", el), p.total)
   }));
 
-  // Sing-along: our own tune and words. Silent until someone taps play.
-  const song = new Audio("boba-song.wav");
-  song.preload = "none";
-  const lyrics = [ // [starts at (seconds), words]
-    [3.2, "Boba tea! Boba tea!"],
-    [4.8, "Uh huh, uh huh!"],
-    [6.4, "Boba tea! Boba tea!"],
-    [8.0, "Uh huh, uh huh!"],
-    [9.6, "Millicent’s got the crown again"],
-    [11.2, "Mino came back swinging"],
-    [12.8, "Andressa’s sipping steady"],
-    [14.4, "Hear that tapioca singing"],
-    [16.0, "Boba tea! Boba tea!"],
-    [17.6, "Uh huh, uh huh!"],
-    [19.2, "Boba tea! Boba tea!"],
-    [20.8, "Uh huh, uh huh!"],
-    [22.4, "Boba tea!"]
-  ];
-  let wantSong = false;
+  // Sing-along: our words, sung on Suno. Its player loads only when someone taps.
+  const SONG = "https://suno.com/embed/01e5552a-fa9b-4d7b-a1c3-70e22b94536f";
+  const WORDS = `[Intro]
+Hey! Who's thirsty?
+Me! Me! Me!
+
+[Chorus]
+Boba tea! Boba tea!
+(Uh huh, uh huh!)
+Boba tea! Boba tea!
+(Uh huh, uh huh!)
+
+[Verse 1]
+Millicent's got the crown again
+Mino came back swinging
+Andressa's sipping steady
+Hear that tapioca singing
+
+[Verse 2]
+Millicent, fifty cups and counting
+Queen of the tapioca
+July came, she said "one more"
+Staff all know her at the door
+
+[Verse 3]
+Mino, February, zero cups
+Mino, are you okay?
+Then July, came back swinging
+Eight whole cups, the angels singing
+
+[Verse 4]
+Andressa, never rushing, never stressed
+Andressa knows what's best
+While the others fill it up
+She's at peace with one good cup
+
+[Bridge]
+Less sugar (less sugar!)
+Extra ice (extra ice!)
+Said I'd only get one
+Then I got it twice
+My wallet's crying (boo hoo!)
+My jaw is sore (so sore!)
+My dentist called me
+I said "one more!"
+
+[Final Chorus]
+Boba tea! Boba tea!
+(A hundred thirty cups!)
+Boba tea! Boba tea!
+(We're never giving up!)
+
+[Outro]
+(slurp)
+...is that the last pearl?`;
   scenes.push({
     theme: "sun", ms: 0,
-    html: () => `<h2>Sing it<br>with us</h2>
-      <div class="gang" data-band>${S.people.map(p => mascot(p, { dressed: false })).join("")}</div>
-      <p class="line" data-line aria-live="off">A boba chant, made for you three.</p>
-      <button class="play" data-play>Play the song</button>`,
+    html: () => `<h2>Sing it with us</h2>
+      <div class="player" data-player><button class="play" data-play>Load the song</button>
+        <small>Plays from Suno</small></div>
+      <div class="lyrics" tabindex="0" aria-label="Lyrics">${WORDS}</div>`,
     run: el => {
-      const btn = $("[data-play]", el), line = $("[data-line]", el), band = $("[data-band]", el);
-      const paint = () => {
-        const cue = lyrics.filter(c => song.currentTime >= c[0]).pop();
-        line.textContent = cue ? cue[1] : "Here it comes\u2026";
-      };
-      song.ontimeupdate = () => { if (wantSong) paint(); };
-      song.onplay = () => { btn.textContent = "Stop"; band.classList.add("dancing"); };
-      song.onpause = () => { btn.textContent = "Play the song"; band.classList.remove("dancing"); };
-      btn.onclick = () => {
-        wantSong = song.paused;
-        if (!wantSong) return song.pause();
-        if (stopped) { stopped = false; syncPause(); }
-        song.currentTime = 0;
-        song.play().catch(() => { line.textContent = "Couldn\u2019t play the song."; });
+      const box = $(".lyrics", el);
+      // scrolling the words must not turn the page
+      box.addEventListener("pointerdown", e => e.stopPropagation());
+      $("[data-play]", el).onclick = () => {
+        const frameEl = document.createElement("iframe");
+        frameEl.src = SONG;
+        frameEl.title = "Our boba song";
+        frameEl.allow = "autoplay; encrypted-media";
+        $("[data-player]", el).replaceChildren(frameEl);
       };
     }
   });
-  const stopSong = () => { wantSong = false; song.pause(); };
 
   scenes.push({
     theme: "brown", ms: 0,
@@ -382,7 +412,6 @@
     frames.forEach(cancelAnimationFrame);
     frames = [];
     closePhoto();
-    stopSong();
     showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
@@ -395,7 +424,6 @@
   const syncPause = () => {
     paused = stopped || held || Boolean(viewing);
     pauseBtn.textContent = stopped ? "Play" : "Pause";
-    if (wantSong && !song.ended) paused ? song.pause() : song.play().catch(() => {});
   };
 
   function clock(now) {
@@ -486,7 +514,7 @@
 
   function route() {
     const on = location.hash === "#explore";
-    if (on) stopSong();
+    if (on) stage.querySelectorAll(".player iframe").forEach(n => n.remove());
     explore.hidden = !on;
     story.parentElement.hidden = on;
     story.hidden = on;
