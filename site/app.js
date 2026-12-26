@@ -275,7 +275,7 @@
   }));
 
   // Sing-along: our words, sung on Suno. Its player loads only when someone taps.
-  const SONG = "https://suno.com/embed/01e5552a-fa9b-4d7b-a1c3-70e22b94536f";
+  const SONG = "https://suno.com/embed/002fc911-d75b-422a-ad8b-c3a54246ae9e";
   const WORDS = `[Intro]
 Hey! Who's thirsty?
 Me! Me! Me!
