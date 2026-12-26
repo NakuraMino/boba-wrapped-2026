@@ -340,16 +340,13 @@ Boba tea`.split("\n");
   scenes.push({
     theme: "sun", ms: 0,
     html: () => `<h2>Sing it with us</h2>
-      <div class="player"><button class="play" data-play>Load the song</button>
-        <small>Plays from Suno</small></div>
       <button class="start" data-start>${tapping ? "Tap as each line starts" : startedAt === null ? "Start lyrics" : "Restart lyrics"}</button>
       <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map(l => `<p>${l}</p>`).join("")}</div>
-      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Press play, then tap Start lyrics."}</p>`,
+      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Play \u266a Our song, close it, then tap Start lyrics."}</p>`,
     run: el => {
       const box = $(".lyrics", el), start = $("[data-start]", el);
       // scrolling the words must not turn the page
       box.addEventListener("pointerdown", e => e.stopPropagation());
-      $("[data-play]", el).onclick = () => { loadSong(); placeSong(); };
       start.onclick = () => {
         if (!tapping) { startedAt = performance.now(); start.textContent = "Restart lyrics"; delete box.dataset.now; return followLyrics(); }
         // timing mode: the first tap marks the song's start, each later tap marks a line
@@ -416,23 +413,15 @@ Boba tea`.split("\n");
     player.allow = "autoplay; encrypted-media";
     songBox.appendChild(player);
   }
-  function placeSong() {
-    const slot = $(".player", stage), loaded = Boolean(songBox.firstChild);
-    const shown = loaded && Boolean(slot || songOpen);
-    let top = 64, left = 16, width = story.clientWidth - 32;
-    if (slot) { // sit exactly over the space the sing-along card leaves for it
-      top = 0; left = 0; width = slot.offsetWidth;
-      for (let n = slot; n && n !== story; n = n.offsetParent) { top += n.offsetTop; left += n.offsetLeft; }
-    }
-    Object.assign(songBox.style, { top: top + "px", left: left + "px", width: width + "px" });
+  function placeSong() { // the player shows only while someone has it open
+    const shown = songOpen && Boolean(songBox.firstChild);
     songBox.classList.toggle("shown", shown);
     songBox.inert = !shown;
-    songBtn.hidden = index !== 0; // start it on the first card; no button on the rest
+    songBtn.hidden = index !== 0 && !$(".lyrics", stage); // first card and sing-along only
     songBtn.textContent = songOpen ? "Close player" : "\u266a Our song";
     songBtn.setAttribute("aria-expanded", songOpen);
   }
   songBtn.onclick = () => { songOpen = !songOpen; if (songOpen) loadSong(); placeSong(); syncPause(); };
-  addEventListener("resize", placeSong);
   function closePhoto() {
     if (!viewing) return;
     viewing.remove();
