@@ -130,6 +130,18 @@
       ${monthRows(S.quietest)}`
   });
 
+  // The evidence: every photo as a polaroid. Tap one to see it bigger.
+  const photos = window.PHOTOS || [];
+  const whose = p => p.who.map(id => S.people.find(x => x.id === id).name).join(" & ");
+  if (photos.length) scenes.push({
+    theme: "taro", ms: 12000,
+    html: () => `<h2>The evidence</h2>
+      <div class="collage">${photos.map((p, i) => `<button class="polaroid" data-photo="${i}" style="--tilt:${((i * 7) % 11) - 5}deg;--delay:${(0.3 + i * 0.22).toFixed(2)}s">
+        <img src="photos/${p.file}" alt="Boba photo from ${whose(p)}"><span>${whose(p)}</span></button>`).join("")}</div>
+      <p class="hint">Tap a photo to look closer</p>`,
+    run: el => el.querySelectorAll("[data-photo]").forEach(btn => btn.addEventListener("click", () => openPhoto(photos[btn.dataset.photo])))
+  });
+
   scenes.push({
     theme: "sun", ms: 7500,
     html: () => `<div class="sun" aria-hidden="true"></div>
@@ -299,7 +311,24 @@
 
   // ---------- story engine ----------
   const story = $("#story"), stage = $("#scene"), bars = $("#bars"), pauseBtn = $("#pause");
-  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, last = null;
+  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, last = null;
+  function closePhoto() {
+    if (!viewing) return;
+    viewing.remove();
+    viewing = null;
+    syncPause();
+  }
+  function openPhoto(p) {
+    closePhoto();
+    viewing = document.createElement("button");
+    viewing.className = "viewer";
+    viewing.setAttribute("aria-label", "Close photo");
+    viewing.innerHTML = `<img src="photos/${p.file}" alt="Boba photo from ${whose(p)}"><span>${whose(p)} · tap to close</span>`;
+    viewing.onclick = closePhoto;
+    story.appendChild(viewing);
+    syncPause();
+    viewing.focus();
+  }
   bars.innerHTML = scenes.map(() => "<span><i></i></span>").join("");
 
   function go(i) {
@@ -307,6 +336,7 @@
     elapsed = 0;
     frames.forEach(cancelAnimationFrame);
     frames = [];
+    closePhoto();
     showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
@@ -317,7 +347,7 @@
   }
 
   const syncPause = () => {
-    paused = stopped || held;
+    paused = stopped || held || Boolean(viewing);
     pauseBtn.textContent = stopped ? "Play" : "Pause";
   };
 
@@ -360,6 +390,7 @@
   pauseBtn.hidden = reduced;
   document.addEventListener("keydown", e => {
     if (story.hidden) return;
+    if (e.key === "Escape") return closePhoto();
     if (e.key === "ArrowRight") go(index + 1);
     else if (e.key === "ArrowLeft") go(index - 1);
     else if (e.key === " " && !(e.target.closest && e.target.closest("button, a"))) { e.preventDefault(); stopped = !stopped; syncPause(); }
