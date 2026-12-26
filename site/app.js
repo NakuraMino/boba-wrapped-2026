@@ -105,8 +105,7 @@
 
   scenes.push({
     theme: "cream", ms: 6000,
-    html: () => `<p class="kicker">${S.people.map(p => p.city).join(" · ")}</p>
-      <h1>Boba<br>Wrapped<br>${B.year}</h1>
+    html: () => `<h1>Boba<br>Wrapped<br>${B.year}</h1>
       ${cup(9, { cls: "small" })}
       <p class="lead">${B.year} was a chewy year.</p>
       <p class="hint">Tap to continue. Hold to pause.</p>`
