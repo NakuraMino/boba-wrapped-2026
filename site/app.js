@@ -427,7 +427,7 @@ Boba tea`.split("\n");
     Object.assign(songBox.style, { top: top + "px", left: left + "px", width: width + "px" });
     songBox.classList.toggle("shown", shown);
     songBox.inert = !shown;
-    songBtn.hidden = Boolean(slot);
+    songBtn.hidden = index !== 0; // start it on the first card; no button on the rest
     songBtn.textContent = songOpen ? "Close player" : "\u266a Our song";
     songBtn.setAttribute("aria-expanded", songOpen);
   }
