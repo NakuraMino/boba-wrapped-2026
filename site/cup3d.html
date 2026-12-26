@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boba cup</title>
+<meta name="robots" content="noindex">
+<style>
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; align-items: center; overflow: hidden;
+         font-family: "Trebuchet MS", system-ui, sans-serif; color: #4e382e; text-align: center;
+         background: radial-gradient(circle at 50% 45%, #fffaf3 0%, #f6e6d3 60%, #ebd3ba 100%); }
+  h1 { margin: 20px 0 0; font-size: 64px; line-height: 1; font-variant-numeric: tabular-nums; }
+  p { margin: 4px 0; font-size: 18px; }
+  #view { flex: 1; width: 100%; max-width: 600px; min-height: 0; touch-action: pan-y; cursor: grab; }
+  canvas { display: block; opacity: 0; transition: opacity .35s; }
+  .ready canvas { opacity: 1; }
+  #view { position: relative; }
+  #view:not(.ready)::before { content: "Shaking up your boba\2026"; position: absolute; inset: 45% 0 auto; font-size: 18px; opacity: 0; animation: wait 1.6s ease-in-out .5s infinite; }
+  @keyframes wait { 50% { opacity: .7; } }
+  @media (prefers-reduced-motion: reduce) { #view:not(.ready)::before { animation: none; opacity: .7; } canvas { transition: none; } }
+  button { font: inherit; border: 0; border-radius: 30px; padding: 10px 22px; margin: 6px 0 16px; background: #fff9f0; color: inherit; cursor: pointer; }
+  /* inside the story: just the cup, on the scene's own background */
+  .embed body { background: none; height: 100vh; }
+  .embed h1, .embed p, .embed button { display: none; }
+  .embed #view:not(.ready)::before { content: none; }
+</style>
+<script>if (parent !== window) document.documentElement.classList.add("embed");</script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/geometries/RoundedBoxGeometry.js">
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js">
+</head>
+<body>
+<h1 id="count">0</h1>
+<p>bobas between you. Drag to spin.</p>
+<div id="view"></div>
+<button id="again">Pour again</button>
+
+<script src="data.js"></script>
+<script type="module">
+// How a frame is drawn:
+//   1. "tea wall" texture: cream clouds, brown sugar streaks and soft pearl shadows, unrolled around the cup.
+//   2. inside scene (tea, pearls, ice, straw, table shadow) into an off-screen HDR image.
+//   3. that image goes to the screen, then the cup wall is drawn over it, bending it through every water drop.
+// Pearls are real spheres in a small physics simulation: one per boba, no filler.
+import * as THREE from "three";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+
+const total = Math.round(window.BOBA.people.reduce((t, p) => t + p.months.reduce((a, b) => a + b, 0), 0) * 100) / 100;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const host = document.querySelector("#view");
+const label = document.querySelector("#count");
+
+const seeded = a => () => { // same drink every time
+  a = (a + 0x6d2b79f5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp01 = x => Math.min(Math.max(x, 0), 1);
+const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const range = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * (i / n));
+
+// ---------- measurements ----------
+const H = 4.2, FULL = 3.42;
+const wall = y => 1.04 + 0.4 * (y / H); // inside of the cup
+const STRAW = { from: new THREE.Vector3(-0.42, 0.3, 0.12), to: new THREE.Vector3(0.62, 5.75, -0.22), r: 0.225 };
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, premultipliedAlpha: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio, 1.5), 1.75));
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.autoClear = false;
+renderer.setClearColor(0x000000, 0);
+host.appendChild(renderer.domElement);
+
+const U = {
+  uSpin: { value: 0.4 }, uLevel: { value: 0.05 }, uTime: { value: 0 }, uFlow: { value: 0 },
+  uCam: { value: new THREE.Vector3() }, uTea: { value: null }, uScene: { value: null },
+  uRes: { value: new THREE.Vector2(1, 1) }, uDrops: { value: null }, uSeal: { value: 0 }, uUnit: { value: 100 }
+};
+
+// ---------- shared shader code ----------
+const COMMON = `
+precision highp float;
+uniform float uSpin, uLevel, uTime, uFlow, uSeal, uUnit;
+uniform vec3 uCam; uniform vec2 uRes;
+uniform sampler2D uTea, uScene, uDrops;
+const float H = ${H.toFixed(2)}, TAU = 6.2831853;
+float wall(float y) { return 1.04 + 0.40 * y / H; }
+vec4 corners(vec4 X, vec4 Y, float z) { vec4 D = 2.0 * X * z + Y * Y + 31.32 * (X + Y + z); return fract((X + Y + 2.0 * D) * (z + D)); }
+float noise(vec3 p) { // smooth value noise; all eight corners at once, which compiles and runs much faster
+  vec3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);
+  vec3 lo = fract(i * 0.1031), hi = fract((i + 1.0) * 0.1031);
+  vec4 X = vec4(lo.x, hi.x, lo.x, hi.x), Y = vec4(lo.yy, hi.yy);
+  vec4 h = mix(corners(X, Y, lo.z), corners(X, Y, hi.z), f.z);
+  vec2 k = mix(h.xy, h.zw, f.y);
+  return mix(k.x, k.y, f.x);
+}
+float fbm(vec3 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + 11.7; a *= 0.5; } return v / 0.9375; }
+float fbm2(vec3 p) { return (noise(p) * 0.64 + noise(p * 2.03 + 11.7) * 0.36); }
+
+// The photo studio: what every shiny thing reflects.
+const vec3 KEY = vec3(-0.58, 0.52, 0.63);
+float panel(vec3 d, vec3 c, vec2 s, vec2 b) {
+  float far = length(c); vec3 n = c / far;
+  float k = dot(d, n);
+  if (k <= 0.05) return 0.0;
+  vec3 p = d * (far / k) - c;
+  vec3 u = normalize(cross(vec3(0,1,0), n)), v = cross(n, u);
+  vec2 q = abs(vec2(dot(p, u), dot(p, v)));
+  vec2 e = 1.0 - smoothstep(s - b, s + b, q);
+  return e.x * e.y;
+}
+vec3 studio(vec3 d, float blur) {
+  vec3 c = mix(vec3(0.62, 0.42, 0.26), vec3(0.86, 0.76, 0.64), smoothstep(-0.5, 0.55, d.y));
+  c = mix(c, vec3(0.50, 0.38, 0.28), smoothstep(0.1, 0.9, d.z) * 0.6);            // darker room behind the viewer
+  float b = 0.12 + blur * 3.0, dim = 1.0 / (1.0 + blur * 1.6);
+  float w = panel(d, vec3(-5.6, 4.6, 5.0), vec2(1.7, 2.7), vec2(b));
+  c += vec3(1.0, 0.95, 0.87) * 8.5 * dim * w;
+  c += vec3(1.0, 0.92, 0.79) * 4.6 * dim * panel(d, vec3(-6.6, -0.9, 3.2), vec2(0.50, 2.3), vec2(b + 0.42, b + 1.7));
+  c += vec3(1.0, 0.86, 0.68) * 4.4 * dim * panel(d, vec3(7.0, 0.2, 2.2), vec2(0.34, 3.0), vec2(b + 0.22, b + 1.6));
+  c += vec3(1.0, 0.93, 0.84) * 2.6 * panel(d, vec3(0.0, 7.0, -1.0), vec2(4.0, 2.4), vec2(b + 0.5));
+  c += vec3(1.0, 0.74, 0.46) * 3.2 * panel(d, vec3(4.0, 2.0, -6.0), vec2(2.4, 2.4), vec2(b + 0.6));
+  return c;
+}
+float fresnel(float ndv, float f0) { return f0 + (1.0 - f0) * pow(1.0 - clamp(ndv, 0.0, 1.0), 5.0); }
+
+// Tea colour seen at a point on the cup wall, lit like a cloudy, glowing liquid.
+vec4 teaTexel(vec3 E) {
+  float a = atan(E.z, E.x) + uSpin;
+  vec4 t = texture2D(uTea, vec2(a / TAU, clamp(E.y / H, 0.004, 0.996)));
+  return vec4(t.rgb * t.rgb, t.a);
+}
+vec3 teaLight(vec3 N) {
+  float k = clamp(dot(N, normalize(KEY)) * 0.60 + 0.40, 0.0, 1.0); k = k * k * (3.0 - 2.0 * k);
+  float r = pow(clamp(dot(N, normalize(vec3(0.82, 0.15, 0.1))), 0.0, 1.0), 3.0);
+  return vec3(0.50, 0.42, 0.35) + vec3(0.86, 0.84, 0.80) * k + vec3(0.12, 0.08, 0.04) * r;
+}
+// The milk tea as seen on the cup wall at E: an opaque, rounded body.
+vec3 teaWall(vec3 E) {
+  vec3 N = normalize(vec3(E.x, 0.0, E.z)), V = normalize(vec3(uCam.x - E.x, 0.0, uCam.z - E.z));
+  float round_ = pow(clamp(dot(N, V), 0.0, 1.0), 0.7);
+  return teaTexel(E).rgb * teaLight(N) * mix(vec3(0.70, 0.62, 0.54), vec3(1.04), round_);
+}
+vec3 teaTopColor(vec3 P) {
+  float a = uSpin, c = cos(a), s = sin(a);
+  vec3 p = vec3(P.x * c - P.z * s, 0.0, P.x * s + P.z * c);
+  float w = fbm2(p * 1.7 + uFlow), m = fbm2(p * 2.6 + w * 2.4 + 3.0);
+  return mix(vec3(0.54, 0.352, 0.208), vec3(0.64, 0.450, 0.290), smoothstep(0.28, 0.72, m));
+}
+// How much of a thing still shows through the milk between it and the cup wall (or the surface): 1 = all, 0 = none.
+float seen(vec3 P, float clear) {
+  if (P.y > uLevel) return 1.0;
+  vec3 e = normalize(uCam - P);
+  float m = 0.40 / H, r0 = wall(P.y) - 0.012;
+  float A = e.x * e.x + e.z * e.z - m * m * e.y * e.y, B = P.x * e.x + P.z * e.z - m * e.y * r0, C = P.x * P.x + P.z * P.z - r0 * r0;
+  float t = max((-B + sqrt(max(B * B - A * C, 0.0))) / A, 0.0);
+  float up = e.y > 0.001 ? (uLevel - P.y) / e.y : 99.0;
+  float k = mix(9.5, 11.5, smoothstep(0.3, 2.0, P.y)) * clear; // dense milk: gone within a pearl's width
+  if (up < t) { t = up; k *= 1.3; }
+  return exp(-pow(t * k * 0.94, 2.7)); // stays clear right at the wall, then closes quickly
+}
+// Blend over the tea that is already painted, so whatever is lost in the milk leaves no trace.
+vec4 sink(vec3 col, vec3 P, float clear) { float T = seen(P, clear); if (T < 0.02) discard; return vec4(col * T, T); }
+// HDR to screen: soft highlight shoulder, then sRGB.
+vec3 develop(vec3 c) {
+  c = pow(max(c, 0.0), vec3(1.10)) * 1.10;
+  float p = max(c.r, max(c.g, c.b));
+  if (p > 0.72) { float q = 1.0 - 0.0784 / (p - 0.44); c = mix(c * q / p, vec3(q), 1.0 - 1.0 / (0.12 * (p - q) + 1.0)); }
+  return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(0.41667)) - 0.055, step(0.0031308, c));
+}
+vec4 developed(vec4 c) { return c.a < 0.002 ? vec4(max(develop(c.rgb), 0.0), c.a) : vec4(develop(c.rgb / c.a) * c.a, c.a); }
+`;
+const VERT = `
+varying vec3 vP, vN, vL; varying vec2 vUv2;
+void main() {
+  vL = position; vUv2 = uv;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vP = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const IN = `varying vec3 vP, vN, vL; varying vec2 vUv2;`;
+const shader = (vertexShader, fragmentShader, extra = {}) =>
+  new THREE.ShaderMaterial({ uniforms: { ...U, ...(extra.uniforms || {}) }, vertexShader, fragmentShader: COMMON + fragmentShader, ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== "uniforms")) });
+const OVER = { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
+const SUNK = { ...OVER, transparent: false, depthWrite: true }; // things in the tea: solid, but fading into it
+
+const inside = new THREE.Scene(), outside = new THREE.Scene();
+const cup = new THREE.Group(), cupOut = new THREE.Group();
+inside.add(cup); outside.add(cupOut);
+const camera = new THREE.PerspectiveCamera(22, 1, 1, 60);
+const lathe = (points, segments = 96) => new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), segments);
+
+// ---------- 1. the tea wall texture ----------
+const bakeTarget = new THREE.WebGLRenderTarget(768, 384, { depthBuffer: false, wrapS: THREE.RepeatWrapping, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+U.uTea.value = bakeTarget.texture;
+const bakeScene = new THREE.Scene(), bakeCamera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
+const { uTea: _a, uScene: _b, uDrops: _c, ...bakeUniforms } = U;
+const bakeQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0), new THREE.ShaderMaterial({
+  uniforms: bakeUniforms, depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv2; void main() { vUv2 = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: COMMON + `
+  varying vec2 vUv2;
+  void main() {
+    float a = vUv2.x * TAU, y = vUv2.y * H;
+    vec3 ring = vec3(cos(a), 0.0, sin(a)), p = ring * 1.3 + vec3(0.0, y, 0.0);
+    vec3 warp = vec3(fbm2(p * 0.9 + uFlow), fbm2(p * 0.9 + 7.0 - uFlow), fbm2(p * 0.9 + 13.0)) - 0.5;
+    float cloud = fbm(p * vec3(1.5, 0.75, 1.5) + warp * 3.2 + uFlow * 0.5);
+    float wisp = fbm(p * vec3(3.4, 1.3, 3.4) + warp * 4.5 + 5.0);
+    vec3 latte = vec3(0.500, 0.312, 0.176), cream = vec3(0.610, 0.418, 0.262), caramel = vec3(0.405, 0.232, 0.116);
+    vec3 col = mix(caramel, latte, smoothstep(-0.5, 1.9, y + (cloud - 0.5) * 1.6));   // a little stronger towards the bottom
+    col = mix(col, cream, smoothstep(0.40, 0.75, cloud * 0.7 + wisp * 0.3) * 0.55);     // slow, soft swirls of milk
+    // brown sugar: a few soft caramel ribbons, mostly drowned in the milk
+    float n1 = noise(ring * 3.1 + vec3(warp.x * 1.3, y * 0.30, warp.z * 1.3) + 3.0);
+    float n2 = noise(ring * 8.5 + vec3(warp.y * 2.0, y * 0.42, warp.x * 2.0) + 19.0);
+    float reach = 2.1 + 2.2 * noise(ring * 2.4 + 41.0) + 0.7 * noise(ring * 9.0 + 17.0);
+    float hang = smoothstep(reach + 0.25, reach - 1.3, y);
+    float broad = smoothstep(0.54, 0.86, n1 * 0.78 + n2 * 0.22);
+    float thin = smoothstep(0.66, 0.90, n2 * 0.8 + wisp * 0.2);
+    float feather = 0.55 + 0.9 * smoothstep(0.3, 0.7, fbm2(p * vec3(7.0, 1.6, 7.0) + warp * 5.0));
+    float syrup = (broad * 1.0 + thin * 0.35) * hang * feather;
+    col *= exp(-syrup * vec3(0.55, 1.15, 1.80));
+    gl_FragColor = vec4(sqrt(col), clamp((broad * 1.1 + thin * 0.4) * hang * feather * 0.5, 0.0, 1.0));
+  }` }));
+bakeQuad.frustumCulled = false;
+bakeScene.add(bakeQuad);
+
+// ---------- 2. pearls: a real heap ----------
+const N = Math.ceil(total), portion = total - (N - 1); // the last pearl is the partial one
+const rand = seeded(20261);
+const pearls = Array.from({ length: N }, (_, i) => {
+  let r = 0.137 + 0.070 * Math.pow(rand(), 0.75);
+  if (i === N - 1) r = 0.18 * Math.cbrt(portion);
+  return { r, i, p: new THREE.Vector3(), q: new THREE.Vector3(), v: new THREE.Vector3(), turn: new THREE.Quaternion(), born: 0, live: false, landed: false,
+    squash: rand() < 0.3 ? 1.05 + 0.55 * rand() : 0.80 + 0.2 * rand() /* some press flat on the wall, some hang back in the tea */, gloss: rand(), shade: rand(),
+    shape: new THREE.Vector3(1 + rand() * 0.13, 0.88 + rand() * 0.12, 0.96 + rand() * 0.1) };
+});
+const POUR = 2.7; // seconds the pearls take to tip in
+const strawAxis = STRAW.to.clone().sub(STRAW.from).normalize();
+const levelAt = t => 0.05 + (FULL - 0.05) * (0.35 * smooth(1.5, 4.9, t) + 0.65 * clamp01((t - 1.7) / 3.0));
+
+const a3 = new THREE.Vector3(), b3 = new THREE.Vector3(), spinQ = new THREE.Quaternion();
+let clock = 0, quiet = 0, asleep = false, owed = 0;
+function resetPearls() {
+  const r2 = seeded(77);
+  for (const b of pearls) {
+    const a = r2() * 6.283, s = Math.sqrt(r2()) * 0.42;
+    b.p.set(-0.22 + Math.cos(a) * s, 6.6 + r2() * 0.5, 0.2 + Math.sin(a) * s);
+    b.v.set((r2() - 0.5) * 0.9, -2.5, (r2() - 0.5) * 0.9);
+    b.turn.setFromEuler(new THREE.Euler(r2() * 6, r2() * 6, r2() * 6));
+    b.born = (b.i / N) * POUR + r2() * 0.05;
+    b.live = b.landed = false; b.q.copy(b.p);
+  }
+  clock = 0; quiet = 0; asleep = false;
+}
+function touch(b) { b.hit = true; if (!b.landed) b.landed = true; }
+function rub(b, nx, ny, nz, depth, mu) { // friction against something fixed
+  a3.copy(b.p).sub(b.q);
+  const d = a3.x * nx + a3.y * ny + a3.z * nz;
+  a3.x -= d * nx; a3.y -= d * ny; a3.z -= d * nz;
+  const l = a3.length();
+  if (l > 1e-7) b.p.addScaledVector(a3, -Math.min(1, (mu * depth) / l));
+}
+function step(dt) {
+  clock += dt;
+  const level = levelAt(clock);
+  for (const b of pearls) {
+    if (!b.live) { if (clock < b.born) continue; b.live = true; }
+    b.hit = false;
+    const wet = b.p.y < level;
+    b.v.y -= (wet ? 7 : 14) * dt;
+    b.v.multiplyScalar(Math.exp(-(wet ? 2.4 : 0.15) * dt));
+    b.q.copy(b.p);
+    b.p.addScaledVector(b.v, dt);
+  }
+  const near = [];
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+    const A = pearls[i], B = pearls[j], reach = A.r + B.r + 0.06;
+    if (A.live && B.live && Math.abs(A.p.y - B.p.y) < reach && A.p.distanceToSquared(B.p) < reach * reach) near.push(A, B);
+  }
+  for (let k = 0; k < 4; k++) {
+      for (let i = 0; i < near.length; i += 2) {
+        const A = near[i], B = near[i + 1];
+        const rr = (A.r + B.r) * 0.965, dx = B.p.x - A.p.x, dy = B.p.y - A.p.y, dz = B.p.z - A.p.z; // soft: they dent each other a little
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= rr * rr || d2 < 1e-9) continue;
+        const d = Math.sqrt(d2), o = (rr - d) * 0.5, nx = dx / d, ny = dy / d, nz = dz / d;
+        A.p.x -= nx * o; A.p.y -= ny * o; A.p.z -= nz * o;
+        B.p.x += nx * o; B.p.y += ny * o; B.p.z += nz * o;
+        a3.set(A.p.x - A.q.x - B.p.x + B.q.x, A.p.y - A.q.y - B.p.y + B.q.y, A.p.z - A.q.z - B.p.z + B.q.z);
+        const n = a3.x * nx + a3.y * ny + a3.z * nz;
+        a3.x -= n * nx; a3.y -= n * ny; a3.z -= n * nz;
+        const l = a3.length();
+        if (l > 1e-7) { const f = 0.5 * Math.min(1, (0.42 * o * 2) / l); A.p.addScaledVector(a3, -f); B.p.addScaledVector(a3, f); }
+        if (A.landed || A.p.y < 3) touch(A);
+        if (B.landed || B.p.y < 3) touch(B);
+      }
+    for (const b of pearls) {
+      if (!b.live) continue;
+      const floor = 0.07 + b.r * 0.93 + 0.05 * (1 - clamp01(Math.hypot(b.p.x, b.p.z) / 0.8)); // cup bottoms are domed
+      if (b.p.y < floor) { const o = floor - b.p.y; b.p.y = floor; rub(b, 0, 1, 0, o, 0.5); touch(b); }
+      const rad = Math.hypot(b.p.x, b.p.z), corner = Math.max(0, 0.2 - b.p.y) * 0.5;
+      const lim = wall(b.p.y) - 0.03 - b.r * b.squash - corner;
+      if (rad > lim) {
+        const nx = b.p.x / rad, nz = b.p.z / rad, o = rad - lim;
+        b.p.x = nx * lim; b.p.z = nz * lim; rub(b, nx, 0, nz, o, 0.10);
+        if (b.p.y < 3) touch(b);
+      }
+      a3.copy(b.p).sub(STRAW.from); // keep clear of where the straw goes
+      const along = Math.max(0, a3.dot(strawAxis));
+      a3.addScaledVector(strawAxis, -along);
+      const d = a3.length(), need = STRAW.r + 0.015 + b.r * 0.97;
+      if (d < need && d > 1e-6 && clock > b.born + 0.3) b.p.addScaledVector(a3, (need - d) / d);
+    }
+  }
+  let fastest = 0;
+  for (const b of pearls) {
+    if (!b.live) { fastest = 1; continue; }
+    b.v.copy(b.p).sub(b.q).divideScalar(dt);
+    if (b.hit) b.v.multiplyScalar(0.985);
+    const s = b.v.length();
+    if (s > 9) b.v.multiplyScalar(9 / s);
+    fastest = Math.max(fastest, s);
+    if (s > 0.02) { // roll
+      b3.set(b.v.z, 0, -b.v.x); const w = b3.length();
+      if (w > 1e-4) b.turn.premultiply(spinQ.setFromAxisAngle(b3.divideScalar(w), (w / b.r) * dt * (b.hit ? 1 : 0.3)));
+    }
+  }
+  quiet = fastest < 0.05 ? quiet + dt : 0;
+  if ((quiet > 0.4 && clock > 5) || clock > 11) asleep = true;
+}
+
+const ball = new THREE.IcosahedronGeometry(1, 7);
+ball.deleteAttribute("uv"); ball.deleteAttribute("normal");
+const pearlShape = mergeVertices(ball); // shared corners: a tenth of the vertex work
+const look = new Float32Array(N * 4);
+pearls.forEach((b, i) => look.set([b.gloss, b.shade, b.squash, i], i * 4));
+pearlShape.setAttribute("aLook", new THREE.InstancedBufferAttribute(look, 4));
+const pearlMesh = new THREE.InstancedMesh(pearlShape, shader(`
+  attribute vec4 aLook; uniform float uSpin;
+  varying vec3 vP, vN, vL; varying vec4 vLook; varying float vFlat, vR;
+  float wall(float y) { return 1.04 + 0.40 * y / ${H.toFixed(2)}; }
+  void main() {
+    vec3 n = normalize(position), id = vec3(aLook.w * 1.7, aLook.w * 2.3, aLook.w * 0.9);
+    // hand-rolled: gently lumpy, never a perfect ball
+    vec3 f1 = vec3(2.1, 1.7, 2.4), f2 = vec3(4.3, 5.1, 3.7);
+    float bump = 0.034 * sin(dot(n, f1) + id.x) + 0.016 * sin(n.x * f2.x + id.y) * sin(n.y * f2.y + id.z) + 0.010 * sin(n.z * 7.0 + id.x);
+    vec3 grad = 0.034 * f1 * cos(dot(n, f1) + id.x)
+      + 0.016 * vec3(f2.x * cos(n.x * f2.x + id.y) * sin(n.y * f2.y + id.z), f2.y * sin(n.x * f2.x + id.y) * cos(n.y * f2.y + id.z), 0.0)
+      + 0.010 * vec3(0.0, 0.0, 7.0 * cos(n.z * 7.0 + id.x));
+    vec3 nn = normalize(n - (grad - n * dot(grad, n)));
+    vL = n * (1.0 + bump);
+    vec4 c = instanceMatrix * vec4(vL, 1.0);
+    vec3 N = normalize(mat3(instanceMatrix) * nn);
+    // press flat against the plastic and the floor
+    float r = length(c.xz), lim = wall(c.y) - 0.022;
+    vFlat = smoothstep(-0.012, 0.012, r - lim);
+    if (r > lim) c.xz *= lim / r;
+    N = normalize(mix(N, vec3(c.x / max(r, 1e-4), -0.09, c.z / max(r, 1e-4)), vFlat * 0.85));
+    c.y = max(c.y, 0.075);
+    vLook = aLook; vR = length(instanceMatrix[0].xyz);
+    vec4 w = modelMatrix * vec4(c.xyz, 1.0);
+    vP = w.xyz; vN = mat3(modelMatrix) * N;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }`, `
+  varying vec3 vP, vN, vL; varying vec4 vLook; varying float vFlat, vR;
+  void main() {
+    float T = seen(vP, 1.0);
+    if (T < 0.02) discard; // lost in the milk
+    vec3 V = normalize(uCam - vP), N = normalize(vN);
+    vec3 q = vL * 4.6 + vLook.w * 3.1;
+    float n0 = noise(q), grain = noise(vL * 3.2 + vLook.w * 5.0);
+    N = normalize(N + (vec3(noise(q + 7.0), n0, noise(q + 19.0)) - 0.5) * mix(0.04, 0.17, vLook.x));
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
+    // chewy body: near-black cola core, amber where it is thin enough for light to get through
+    vec3 deep = mix(vec3(0.0026, 0.0010, 0.0006), vec3(0.0105, 0.0034, 0.0012), vLook.y * vLook.y);
+    float key = clamp(dot(N, normalize(KEY)) * 0.7 + 0.3, 0.0, 1.0);
+    vec3 col = deep * (0.22 + 2.1 * key * key) * (0.75 + 0.5 * grain);
+    float thick = ndv * (0.9 + 0.4 * grain);
+    vec3 amber = exp(-thick * mix(6.5, 4.0, vLook.y) * vec3(0.58, 1.45, 3.6));
+    float behind = clamp(dot(N, normalize(vec3(0.70, -0.45, 0.0))) * 0.62 + 0.5, 0.0, 1.0); behind = 0.10 + 1.15 * behind * behind;
+    col += amber * vec3(0.14, 0.075, 0.022) * behind;
+    // syrup coat
+    float blur = mix(0.02, 0.26, vLook.x * vLook.x) + 0.05 * grain;
+    vec3 R = reflect(-V, N);
+    float occl = mix(0.45, 1.0, smoothstep(-0.7, 0.4, R.y));
+    // the bright lamps matter more than the pale room: that contrast is what reads as sticky and wet
+    vec3 room = studio(R, blur), lamp = max(room - 0.95, 0.0);
+    col += (min(room, vec3(0.95)) * fresnel(ndv, 0.008) * 0.24 + max(studio(R, 0.7) - 0.95, 0.0) * 0.010 + lamp * (fresnel(ndv, 0.075) + 0.02)) * mix(1.15, 0.75, vLook.x) * occl * (1.0 - 0.5 * vFlat);
+    gl_FragColor = vec4(col * T, T);
+  }`, SUNK), N);
+pearlMesh.frustumCulled = false;
+pearlMesh.renderOrder = 4;
+cup.add(pearlMesh);
+
+// soft shadows the pearls cast into the cloudy tea around them, painted into the tea wall texture
+const blots = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  vertexShader: `varying vec2 vQ; varying float vK; void main() { vQ = position.xy; vK = instanceColor.r; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec2 vQ; varying float vK; void main() { float f = vK * exp(-dot(vQ, vQ) * 3.2) * smoothstep(1.0, 0.7, length(vQ)); gl_FragColor = vec4(exp(-f * vec3(0.34, 0.52, 0.68)), 1.0); }`
+}), N * 2);
+blots.setColorAt(0, new THREE.Color(0, 0, 0));
+blots.frustumCulled = false; blots.renderOrder = 2;
+bakeScene.add(blots);
+
+const M = new THREE.Matrix4(), S = new THREE.Vector3(), P0 = new THREE.Vector3(), Q0 = new THREE.Quaternion(), C0 = new THREE.Color();
+let shown = null;
+function placePearls() {
+  let landed = 0;
+  const between = asleep ? 1 : Math.min(owed * 120, 1); // glide between physics steps, whatever the screen's refresh rate
+  pearls.forEach((b, i) => {
+    const size = b.live ? b.r : 0;
+    pearlMesh.setMatrixAt(i, M.compose(b.live ? P0.lerpVectors(b.q, b.p, between) : b.p, b.turn, S.copy(b.shape).multiplyScalar(size)));
+    if (b.landed) landed += i === N - 1 ? portion : 1;
+    const rad = Math.hypot(b.p.x, b.p.z), gap = Math.max(0, wall(b.p.y) - rad - b.r * 0.9);
+    const k = b.live && b.p.y < U.uLevel.value ? Math.exp(-gap * 9) : 0, u = ((Math.atan2(b.p.z, b.p.x) / 6.28318) + 1) % 1;
+    const s = b.r * 1.75 + gap * 0.8, w = s / (6.28318 * Math.max(rad, 0.6));
+    for (let c = 0; c < 2; c++) {
+      blots.setMatrixAt(i * 2 + c, M.compose(P0.set(u + (c ? (u < 0.5 ? 1 : -1) : 0), b.p.y / H, 0), Q0, S.set(w, s / H, 1)));
+      blots.setColorAt(i * 2 + c, C0.setRGB(k * 1.05, 0, 0, THREE.LinearSRGBColorSpace));
+    }
+  });
+  pearlMesh.instanceMatrix.needsUpdate = blots.instanceMatrix.needsUpdate = blots.instanceColor.needsUpdate = true;
+  landed = Math.round(landed * 100) / 100;
+  if (landed !== shown) label.textContent = shown = landed;
+}
+
+// ---------- tea ----------
+const teaBody = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 96, 48, true).translate(0, 0.5, 0), shader(`
+  uniform float uLevel; varying vec3 vP, vN;
+  float wall(float y) { return 1.04 + 0.40 * y / ${H.toFixed(2)}; }
+  void main() {
+    float t = position.y; t = t * t * (3.0 - 2.0 * t) * 0.35 + t * 0.65;
+    float y = mix(0.055, uLevel, t), q = clamp(1.0 - (y - 0.055) / 0.15, 0.0, 1.0);
+    float r = wall(y) - 0.012 - 0.15 * (1.0 - sqrt(max(1.0 - q * q, 0.0)));
+    vP = vec3(position.x * r, y, position.z * r); vN = vec3(normal.x, 0.0, normal.z);
+    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
+  }`, `
+  varying vec3 vP, vN;
+  void main() {
+    vec3 N = normalize(vN), V = normalize(uCam - vP);
+    vec3 col = teaWall(vP);
+    float a = atan(vP.z, vP.x) + uSpin, depth = uLevel - vP.y;
+    float foam = smoothstep(0.17, 0.05, depth + (noise(vec3(cos(a) * 3.0, 2.0, sin(a) * 3.0)) - 0.5) * 0.10); // creamy head
+    col = mix(col, vec3(0.680, 0.500, 0.340) * teaLight(N), foam * 0.75);
+    gl_FragColor = vec4(col, 1.0);
+  }`, { depthWrite: false }));
+teaBody.frustumCulled = false; teaBody.renderOrder = 1;
+inside.add(teaBody); // spin happens in the texture lookup
+
+const ICE = [ // x, z, height above tea, tilt x, turn, tilt z, size
+  [-0.62, 0.52, 0.02, 0.35, 0.5, 0.2, 0.33], [0.58, 0.62, -0.03, -0.25, 1.1, 0.42, 0.31], [0.02, -0.72, 0.03, 0.5, 2.2, -0.2, 0.33],
+  [-0.60, -0.36, -0.03, 0.1, 0.2, 0.55, 0.29], [0.06, 0.70, -0.16, 0.7, 0.9, 0.5, 0.28], [0.76, -0.36, -0.08, 0.3, 1.9, -0.45, 0.28]
+];
+const iceSpots = { value: ICE.map(() => new THREE.Vector4()) };
+const teaTop = new THREE.Mesh(new THREE.RingGeometry(0.0001, 1, 96, 24).rotateX(-Math.PI / 2), shader(`
+  uniform float uLevel; varying vec3 vP; varying float vRho;
+  void main() {
+    vRho = length(position.xz);
+    float r = 1.04 + 0.40 * uLevel / ${H.toFixed(2)} - 0.012;
+    vP = vec3(position.x * r, uLevel - 0.03 + 0.03 * smoothstep(0.93, 1.0, vRho), position.z * r);
+    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
+  }`, `
+  varying vec3 vP; varying float vRho; uniform vec4 uIce[${ICE.length}];
+  void main() {
+    vec3 V = normalize(uCam - vP);
+    vec3 col = teaTopColor(vP) * teaLight(vec3(0.0, 1.0, 0.0));
+    float shade = 1.0;
+    for (int i = 0; i < ${ICE.length}; i++) { float d = length(vP.xz - uIce[i].xz) / 0.42; shade *= 1.0 - 0.38 * uIce[i].w * exp(-d * d * 1.6); }
+    col *= mix(vec3(0.72, 0.56, 0.42), vec3(1.0), shade);
+    vec3 N = normalize(vec3(noise(vP * 5.0 + uTime * 0.5) - 0.5, 14.0, noise(vP * 5.0 + 9.0 - uTime * 0.4) - 0.5) + vec3(-vP.x, 0.0, -vP.z) * 9.0 * smoothstep(0.93, 1.0, vRho));
+    col += studio(reflect(-V, N), 0.12) * fresnel(dot(N, V), 0.03) * 0.8;
+    col = mix(col, vec3(0.86, 0.66, 0.46), smoothstep(0.945, 0.995, vRho) * 0.55);
+    gl_FragColor = vec4(col, 1.0);
+  }`, { depthWrite: false, uniforms: { uIce: iceSpots } }));
+teaTop.frustumCulled = false; teaTop.renderOrder = 2;
+inside.add(teaTop);
+
+// the stream of tea being poured
+const streamSpan = { value: new THREE.Vector2(9, 9) };
+const stream = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 24, 60, true).translate(0, 0.5, 0), shader(`
+  uniform vec2 uSpan; uniform float uTime; varying vec3 vP, vN; varying float vS;
+  void main() {
+    float y = mix(uSpan.x, uSpan.y, position.y), fall = clamp((7.0 - y) / 6.0, 0.0, 1.0);
+    float r = mix(0.17, 0.095, sqrt(fall)) * (1.0 + 0.10 * sin(y * 5.0 + uTime * 21.0) + 0.05 * sin(y * 11.0 + uTime * 34.0));
+    float wob = 0.03 * sin(y * 1.7 + uTime * 6.0) * fall;
+    vP = vec3(0.28 + wob + position.x * r, y, 0.18 + position.z * r); vN = normal; vS = y;
+    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
+  }`, `
+  varying vec3 vP, vN; varying float vS;
+  void main() {
+    vec3 N = normalize(vN), V = normalize(uCam - vP);
+    N = normalize(N + 0.35 * vec3(0.0, noise(vec3(vP.x * 9.0, vS * 2.6 + uTime * 20.0, vP.z * 9.0)) - 0.5, 0.0));
+    float m = noise(vec3(vP.x * 13.0, vS * 1.2 + uTime * 9.0, vP.z * 13.0));
+    vec3 col = mix(vec3(0.49, 0.305, 0.172), vec3(0.61, 0.418, 0.262), m) * teaLight(N);
+    col += studio(reflect(-V, N), 0.08) * fresnel(dot(N, V), 0.04);
+    gl_FragColor = sink(col, vP, 1.0);
+  }`, { ...SUNK, uniforms: { uSpan: streamSpan } }));
+stream.frustumCulled = false; stream.renderOrder = 4;
+inside.add(stream);
+
+// tiny bubbles where milk meets the cup and the ice
+const bubbleRand = seeded(5);
+const bubbles = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), shader(`
+  varying vec3 vP, vN; void main() { vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vP = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`, `
+  varying vec3 vP, vN;
+  void main() {
+    vec3 N = normalize(vN), V = normalize(uCam - vP); float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float a = 0.22 + 0.60 * pow(1.0 - ndv, 1.6);
+    vec3 c = vec3(0.92, 0.74, 0.54) * teaLight(N) * a + studio(reflect(-V, N), 0.02) * fresnel(ndv, 0.04);
+    gl_FragColor = vec4(c, a);
+  }`, OVER), 150);
+const bubbleSpots = Array.from({ length: bubbles.count }, (_, i) => {
+  const s = 0.010 + Math.pow(bubbleRand(), 3) * 0.034, clump = Math.floor(bubbleRand() * 9);
+  const a = i % 3 ? clump * 0.7 + (bubbleRand() - 0.5) * 0.55 : bubbleRand() * 6.283, r = wall(FULL) - 0.03 - s - Math.pow(bubbleRand(), 3) * 0.35;
+  return [Math.cos(a) * r, Math.sin(a) * r, s];
+});
+bubbles.frustumCulled = false; bubbles.renderOrder = 6;
+cup.add(bubbles);
+
+// ---------- ice: each pixel follows a light ray in, off the far faces, and out ----------
+const iceMaterial = uniforms => shader(`
+  varying vec3 vP, vN, vL, vRay; uniform vec3 uCam;
+  void main() {
+    vL = position; vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; vN = normal;
+    vRay = position - (inverse(modelMatrix) * vec4(uCam, 1.0)).xyz;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }`, `
+  varying vec3 vP, vN, vL, vRay; uniform float uSize, uSeed; uniform mat3 uTurn;
+  vec3 wavy(vec3 p) { p = p * 6.5 + uSeed; return 0.36 * sin(p.yzx * 1.7 + 1.3 * sin(p.zxy * 1.3)) * cos(p.zxy * 1.1 + 0.7); }
+  vec3 beyond(vec3 d, vec3 p) { // what a ray sees after leaving the cube
+    vec3 w = uTurn * d; float h = vP.y + (uTurn * (p - vL)).y - uLevel;
+    vec3 milky = teaTopColor(vP + w * 0.3) * teaLight(vec3(0,1,0)) * 0.92;
+    float down = smoothstep(0.16, -0.10, w.y + h * 0.35);
+    return mix(studio(w, 0.06) * vec3(0.90, 0.96, 1.02), milky * vec3(0.92, 0.98, 1.06), down * 0.86);
+  }
+  float leave(vec3 p, vec3 d, vec3 b) { vec3 t = (b - sign(d) * p) / (abs(d) + 1e-4); return min(t.x, min(t.y, t.z)); }
+  void main() {
+    vec3 b = vec3(uSize), I = normalize(vRay), N = normalize(normalize(vN) + wavy(vL) * 0.34);
+    if (dot(N, I) > -0.05) N = normalize(N - I * (dot(N, I) + 0.05));
+    vec3 d = refract(I, N, 0.763), p = vL;
+    float t = max(leave(p, d, b), 0.0), span = t; vec3 q = p + d * t;
+    vec3 a = pow(abs(q) / b, vec3(14.0)) * sign(q), n = normalize(a + wavy(q) * 0.40 + 1e-4);
+    vec3 o = refract(d, -n, 1.31); vec3 tint = vec3(1.0);
+    if (dot(o, o) < 0.01) {
+      vec3 d2 = reflect(d, -n); q -= n * 0.002; t = max(leave(q, d2, b), 0.0); span += t; q += d2 * t;
+      o = d2; tint = vec3(0.84, 0.90, 0.95);
+    }
+    vec3 col = beyond(normalize(o), q) * tint;
+    // frozen-in haze and fine cracks
+    vec3 mid = p + d * clamp(-dot(p, d), 0.0, span);
+    float haze = smoothstep(0.92, 0.1, length(mid) / uSize) * smoothstep(0.32, 0.75, fbm2(mid * 7.0 + uSeed * 3.0));
+    float crack = smoothstep(0.035, 0.0, abs(noise(mid * 4.2 + uSeed) - 0.5)) * smoothstep(0.45, 0.7, noise(mid * 3.0 + 4.0 + uSeed));
+    col = mix(col, vec3(1.06, 1.05, 1.03), haze * 0.50 + crack * 0.45);
+    vec3 Nw = uTurn * N, V = normalize(uCam - vP);
+    float edge = pow(1.0 - clamp(dot(-I, N), 0.0, 1.0), 3.0);
+    float ridge = 1.0 - smoothstep(0.90, 0.995, max(abs(normalize(vN).x), max(abs(normalize(vN).y), abs(normalize(vN).z)))); // rounded edges gather light
+    col = mix(col, vec3(1.15, 1.12, 1.08), edge * 0.30 + ridge * 0.34);
+    col += studio(reflect(-V, Nw), 0.02) * fresnel(dot(V, Nw), 0.045) * 1.4;
+    float film = smoothstep(0.10, 0.0, vP.y - uLevel); // milk clinging at the waterline
+    col = mix(col, vec3(0.88, 0.67, 0.45) * teaLight(vec3(0,1,0)), film * 0.55);
+    gl_FragColor = sink(col, vP, 0.95);
+  }`, { ...SUNK, uniforms });
+const ice = ICE.map(([x, z, up, tx, ty, tz, size], i) => {
+  const shape = new RoundedBoxGeometry(size * 2, size * 2, size * 2, 6, size * 0.30), at = shape.attributes.position, v = new THREE.Vector3();
+  for (let k = 0; k < at.count; k++) { // melted, uneven faces
+    v.fromBufferAttribute(at, k);
+    v.multiplyScalar(1 + 0.035 * Math.sin(v.x * 7 + i * 2) + 0.03 * Math.sin(v.y * 8 + i) + 0.03 * Math.sin(v.z * 6.5 + i * 3) - (0.05 * v.length()) / size);
+    at.setXYZ(k, v.x, v.y, v.z);
+  }
+  const material = iceMaterial({ uSize: { value: size * 0.95 }, uSeed: { value: i * 7.3 }, uTurn: { value: new THREE.Matrix3() } });
+  const mesh = new THREE.Mesh(shape, material);
+  mesh.renderOrder = 5;
+  mesh.userData = { x, z, up, tx, ty, tz, drop: 3.75 + i * 0.17 };
+  cup.add(mesh);
+  return mesh;
+});
+
+// ---------- straw ----------
+const STRAW_FRAG = clip => IN + `
+  void main() {
+    ${clip ? "if (vP.y < H + 0.02) discard;" : ""}
+    vec3 N = normalize(vN), V = normalize(uCam - vP);
+    bool in_ = !gl_FrontFacing; if (in_) N = -N;
+    float ndv = clamp(dot(N, V), 0.0, 1.0), k = clamp(dot(N, normalize(KEY)) * 0.6 + 0.4, 0.0, 1.0);
+    float s = fract(vUv2.x * 5.0); float stripe = smoothstep(0.02, 0.06, s) * smoothstep(0.24, 0.20, s);
+    vec3 pink = mix(vec3(0.88, 0.40, 0.42), vec3(0.95, 0.74, 0.71), stripe);
+    vec3 col = pink * (vec3(0.42, 0.38, 0.36) + vec3(0.72, 0.67, 0.61) * k) * mix(0.62, 1.06, smoothstep(0.05, 0.75, ndv));
+    col += pink * vec3(0.30, 0.20, 0.14) * pow(1.0 - ndv, 4.0);          // light through the thin plastic
+    if (in_) col *= 0.62;
+    else col += max(studio(reflect(-V, N), 0.03) - 0.5, 0.0) * fresnel(ndv, 0.055) * 1.3;
+    gl_FragColor = ${clip ? "developed(vec4(col, 1.0)) * smoothstep(1.0, 0.972, gl_FragCoord.y / uRes.y)" : "sink(col, vP, 1.0)"};
+  }`;
+const strawLength = STRAW.to.distanceTo(STRAW.from);
+const strawShape = new THREE.CylinderGeometry(STRAW.r, STRAW.r, strawLength, 48, 1, true).translate(0, strawLength / 2, 0);
+const straws = [[cup, false], [cupOut, true]].map(([parent, clip]) => {
+  const group = new THREE.Group(), material = shader(VERT, STRAW_FRAG(clip), { side: THREE.DoubleSide, ...(clip ? { ...OVER, depthWrite: true } : SUNK) });
+  const lip = new THREE.TorusGeometry(STRAW.r - 0.004, 0.012, 8, 48).rotateX(Math.PI / 2).translate(0, strawLength, 0);
+  group.add(new THREE.Mesh(strawShape, material), new THREE.Mesh(lip, material));
+  group.children.forEach(m => (m.renderOrder = clip ? 1 : 4));
+  group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), strawAxis);
+  parent.add(group);
+  return group;
+});
+
+// ---------- table shadow with a warm glow of light through the tea ----------
+const table = new THREE.Mesh(new THREE.PlaneGeometry(9, 9).rotateX(-Math.PI / 2), shader(VERT, IN + `
+  void main() {
+    vec2 p = vP.xz; float r = length(p);
+    float contact = smoothstep(1.32, 0.86, r);
+    vec2 q = p - vec2(0.75, -0.30); q = vec2(dot(q, vec2(0.93, -0.37)) * 0.62, dot(q, vec2(0.37, 0.93)));
+    float thrown = exp(-dot(q, q) * 0.85), wide = exp(-r * r * 0.32);
+    float a = clamp(contact * 0.50 + thrown * 0.34 + wide * 0.12, 0.0, 0.8) * smoothstep(3.0, 1.5, r) * smoothstep(0.0, 0.09, gl_FragCoord.y / uRes.y);
+    vec2 g = p - vec2(1.35, 0.15); float glow = exp(-dot(g, g) * 2.6) * smoothstep(0.0, 0.7, uLevel - 0.5);
+    vec3 c = mix(vec3(0.20, 0.095, 0.045), vec3(0.78, 0.36, 0.10), glow * 0.75);
+    gl_FragColor = vec4(c * a, a);
+  }`, { ...OVER, transparent: false }));
+table.position.y = -0.015; table.renderOrder = -2;
+inside.add(table);
+
+// ---------- 3. the cup ----------
+const outer = y => wall(y) + 0.022 + (y > 3.62 ? 0.026 * smooth(3.62, 3.70, y) : 0);
+const shellProfile = [[outer(0) - 0.16, 0], [outer(0) - 0.075, 0.012], [outer(0) - 0.025, 0.05], [outer(0.1) - 0.004, 0.11], ...range(0.16, 3.6, 20).map(y => [outer(y), y]), ...range(3.62, 3.72, 6).map(y => [outer(y), y]), ...range(3.78, H - 0.03, 6).map(y => [outer(y), y])];
+
+// condensation: every drop is drawn once into a texture (tilt in RG, wet mask in B, mist in A)
+const channel = new MessageChannel(); // yields to the page without the delay timers have
+const breathe = () => new Promise(done => { channel.port1.onmessage = done; channel.port2.postMessage(0); });
+async function condensation() {
+  let since = performance.now();
+  const pause = async () => { if (performance.now() - since > 6) { await breathe(); since = performance.now(); } };
+  const W = 2048, D = 1024, data = new Uint8Array(W * D * 4), r = seeded(99), taken = [];
+  const kx = W / (6.28318 * 1.27), ky = D / H, tall = new Float32Array(W * D);
+  new Uint32Array(data.buffer).fill(0xff008080); // flat, dry, misty
+  const drop = (x, y, s, long = 1, flat = 1) => {
+    const rx = s * kx, ry = s * ky * long, p1 = r() * 6.28, p2 = r() * 6.28, wob = s > 0.02 ? 0.13 : 0.05;
+    for (let j = Math.floor(-ry * 1.3); j <= ry * 1.3; j++) for (let i = Math.floor(-rx * 1.3); i <= rx * 1.3; i++) {
+      const Y = Math.round(y * ky + j); if (Y < 0 || Y >= D) continue;
+      const u = i / rx, v = (j / ry) * (j > 0 && long > 1 ? 1 + 0.25 * (j / ry) : 1);
+      const l = Math.sqrt(u * u + v * v) || 1;
+      if (l > 1.36) continue;
+      const a = Math.atan2(j, i), e = l / (1 + wob * Math.sin(a * 2 + p1) + wob * 0.6 * Math.sin(a * 3 + p2));
+      if (e > 1.12) continue;
+      const X = ((Math.round(x * kx + i) % W) + W) % W;
+      const at = Y * W + X, h = Math.max(0, 1 - e * e) * s + 1e-5;
+      const m = clamp01((1.08 - e) * Math.max(rx, 2) * 0.6);
+      if (h < tall[at] || m <= 0) continue;
+      tall[at] = h;
+      const k = (e * e * 0.35 + e * 0.65) * flat;
+      data[at * 4] = 128 + 127 * (u / l) * k; data[at * 4 + 1] = 128 + 127 * (v / l) * k;
+      data[at * 4 + 2] = Math.max(data[at * 4 + 2], 255 * m);
+    }
+  };
+  const wipe = (x, y, s) => { // a drop clears the mist around it
+    const rx = s * kx, ry = s * ky;
+    for (let j = Math.floor(-ry); j <= ry; j++) for (let i = Math.floor(-rx); i <= rx; i++) {
+      const Y = Math.round(y * ky + j); if (Y < 0 || Y >= D) continue;
+      const at = (Y * W + ((Math.round(x * kx + i) % W) + W) % W) * 4 + 3, e = Math.sqrt((i * i) / (rx * rx) + (j * j) / (ry * ry));
+      if (e < 1) data[at] = Math.min(data[at], 255 * smooth(0.55, 1, e));
+    }
+  };
+  const free = (x, y, s) => {
+    for (let i = 0; i < taken.length; i += 3) { const dy = taken[i + 1] - y, g = (s + taken[i + 2]) * 1.05; if (dy < g && dy > -g) { const dx = taken[i] - x; if (dx * dx + dy * dy < g * g) return false; } }
+    return true;
+  };
+  const L = 6.28318 * 1.27;
+  for (let i = 0; i < 13; i++) { await pause(); // runs: a heavy drop with a wet trail above it
+    let x = ((i + r() * 0.8) / 13) * L; const s = 0.036 + r() * 0.022, y0 = 0.35 + r() * 1.9, len = 0.5 + r() * 1.5, p = r() * 6;
+    drop(x, y0, s, 1.45); taken.push(x, y0, s * 1.4); wipe(x, y0, s * 1.5);
+    for (let y = y0 + 0.03; y < Math.min(y0 + len, 3.55); y += 0.016) {
+      const xx = x + 0.022 * Math.sin(y * 5 + p) - 0.022 * Math.sin(y0 * 5 + p);
+      wipe(xx, y, 0.030); if (r() < 0.15) { const t = 0.006 + r() * 0.013; drop(xx, y, t, 1.2); taken.push(xx, y, t); }
+    }
+  }
+  for (let i = 0; i < 4200; i++) {
+    if (i % 50 === 0) await pause();
+    const x = r() * L, y = 0.15 + Math.pow(r(), 0.85) * 3.5, big = i < 90, mid = i < 620;
+    const s = big ? 0.024 + r() * 0.022 : mid ? 0.012 + r() * 0.012 : 0.005 + r() * 0.0065;
+    if (!free(x, y, s)) continue;
+    if (mid) taken.push(x, y, s);
+    drop(x, y, s, 1 + r() * 0.22, big ? 1 : 0.9); if (mid) wipe(x, y, s * 1.7);
+  }
+  const t = new THREE.DataTexture(data, W, D);
+  t.wrapS = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+  return t;
+}
+
+const interior = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+U.uScene.value = interior.texture;
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), shader(`void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  `void main() { vec2 uv = gl_FragCoord.xy / uRes; gl_FragColor = developed(texture2D(uScene, uv)) * smoothstep(1.0, 0.972, uv.y); }`, { depthTest: false, depthWrite: false, blending: THREE.NoBlending }));
+screen.frustumCulled = false; screen.renderOrder = -10;
+outside.add(screen);
+
+// far inside wall, seen through the empty top of the cup
+const backWall = new THREE.Mesh(lathe(shellProfile), shader(VERT, IN + `
+  void main() {
+    vec3 N = -normalize(vN), V = normalize(uCam - vP); float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float a = 0.05 + 0.30 * pow(1.0 - ndv, 3.0);
+    float syrup = vP.y > uLevel ? teaTexel(vP).a * (1.0 - 0.8 * uSeal) : 0.0;
+    vec3 c = vec3(0.80, 0.72, 0.63) * a + studio(reflect(-V, N), 0.03) * fresnel(ndv, 0.04) * 0.45;
+    float sa = 1.0 - exp(-syrup * 1.7);
+    gl_FragColor = vec4(mix(c, vec3(0.40, 0.145, 0.022), sa), max(a, sa * 0.9));
+  }`, { ...OVER, transparent: false, side: THREE.BackSide })); // still blends, but is drawn before the tea
+backWall.renderOrder = 0;
+cup.add(backWall);
+
+const shell = new THREE.Mesh(lathe(shellProfile, 128), shader(VERT, IN + `
+  void main() {
+    vec3 N = normalize(vN), V = normalize(uCam - vP); float ndv = clamp(dot(N, V), 0.0, 1.0);
+    vec3 T = normalize(vec3(N.z, 0.0, -N.x)), B = cross(N, T); if (B.y < 0.0) B = -B;
+    vec4 w = texture2D(uDrops, vec2(vUv2.x, vP.y / H));
+    vec2 tilt = (w.rg * 255.0 - 128.0) / 127.0; float wet = w.b;
+    vec3 Nd = normalize(N + (T * tilt.x + B * tilt.y) * 1.15 * wet);
+    vec2 side = normalize(N.xz + 1e-5), px = vec2(uUnit) / uRes;
+    float across = dot(T, normalize(vec3(-V.z, 0.0, V.x)));
+    across = abs(across);
+    // a drop is a tiny lens, so it shows a flipped, shrunken view of what is behind it
+    vec2 bend = -vec2(tilt.x * across, tilt.y) * 0.085 * wet;
+    float ripple = noise(vec3(vL * vec3(2.0, 1.1, 2.0))) - 0.5;
+    bend += vec2(ripple * 0.012, 0.0);
+    vec2 uv = gl_FragCoord.xy / uRes + bend * px;
+    float mist = vP.y < 1.7 ? 0.0 : w.a * (1.0 - wet) * smoothstep(1.7, 3.0, vP.y) * smoothstep(4.0, 3.5, vP.y) * smoothstep(0.36, 0.66, noise(vL * vec3(2.2, 1.4, 2.2) + 2.0));
+    vec4 c = texture2D(uScene, uv);
+    c = mix(c, vec4(0.93, 0.78, 0.60, 1.0), mist * 0.045);
+    if (vP.y > uLevel) { float s = teaTexel(vP).a * (1.0 - 0.8 * uSeal) * smoothstep(uLevel, uLevel + 0.03, vP.y); vec3 k = exp(-s * vec3(1.3, 3.0, 5.0)); float cover = (1.0 - k.g) * 0.85; c = vec4(c.rgb * k + vec3(0.36, 0.125, 0.018) * cover * (1.0 - c.a), c.a + cover * (1.0 - c.a)); }
+    // drop shading: dark where it bends away from the light, bright where light gathers
+    float lit = dot(tilt, normalize(vec2(0.55, -0.83)));
+    c.rgb *= 1.0 + wet * (0.50 * lit * length(tilt) - 0.05);
+    c.rgb += wet * vec3(1.0, 0.90, 0.76) * c.a * 0.30 * smoothstep(0.35, 0.95, lit);
+    // plastic wall thickness
+    float edge = pow(1.0 - ndv, 3.5);
+    float a = edge * 0.42 + 0.02;
+    c = c * (1.0 - a) + vec4(vec3(0.66, 0.52, 0.40), 1.0) * a;
+    float foot = smoothstep(0.075, 0.02, vP.y);
+    c = c * (1.0 - foot * 0.35) + vec4(vec3(0.95, 0.80, 0.62), 1.0) * foot * 0.35;
+    vec3 R = reflect(-V, Nd); float f = fresnel(dot(Nd, V), 0.040);
+    vec3 shine = studio(reflect(-V, N), 0.03) * fresnel(ndv, 0.040);
+    shine = min(shine, vec3(0.034)) * 0.12 + max(shine - 0.034, 0.0) * (0.95 + 0.7 * noise(vL * vec3(3.0, 1.3, 3.0)));
+    vec3 dropShine = studio(R, 0.02) * f * 1.25;
+    vec3 s = mix(shine, dropShine, wet);
+    c.rgb += s; c.a = min(1.0, c.a + max(s.r, max(s.g, s.b)) * (1.0 - c.a));
+    gl_FragColor = developed(c);
+  }`, { blending: THREE.NoBlending, depthWrite: false }));
+shell.renderOrder = 2;
+cupOut.add(shell);
+
+// rolled lip, clear plastic
+const R1 = outer(H);
+const rim = new THREE.Mesh(lathe([[R1 - 0.004, H - 0.10], [R1 + 0.03, H - 0.085], [R1 + 0.075, H - 0.082], [R1 + 0.105, H - 0.066], [R1 + 0.118, H - 0.036], [R1 + 0.108, H - 0.006], [R1 + 0.080, H + 0.012], [R1 + 0.03, H + 0.016], [R1 - 0.02, H + 0.012], [R1 - 0.045, H - 0.006]], 128), shader(VERT, IN + `
+  void main() {
+    vec3 N = normalize(vN), V = normalize(uCam - vP); float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float a = 0.20 + 0.42 * pow(1.0 - ndv, 1.7);
+    vec3 body = mix(vec3(0.70, 0.55, 0.42), vec3(0.98, 0.91, 0.82), smoothstep(-0.6, 0.8, N.y));
+    vec3 s = studio(reflect(-V, N), 0.02) * fresnel(ndv, 0.06) + studio(refract(-V, N, 0.67), 0.05) * 0.07;
+    gl_FragColor = developed(vec4(body * a + s, min(1.0, a + s.g)));
+  }`, OVER));
+rim.renderOrder = 4;
+cupOut.add(rim);
+
+// clear sealing film, puckered around the straw
+const hole = STRAW.from.clone().addScaledVector(strawAxis, (H - STRAW.from.y) / strawAxis.y);
+const film = new THREE.Mesh(new THREE.CircleGeometry(R1 + 0.085, 96).rotateX(-Math.PI / 2), shader(VERT, IN + `
+  uniform vec2 uHole;
+  float height(vec2 p) {
+    float r = length(p), a = atan(p.y, p.x); vec2 h = p - uHole; float d = length(h), b = atan(h.y, h.x);
+    float pucker = sin(b * 9.0 + 2.0 * sin(b * 2.0)) * 0.020 * exp(-max(d - 0.22, 0.0) * 4.5);
+    float seal = sin(a * 46.0 + 3.0 * sin(a * 5.0)) * 0.0035 * smoothstep(1.05, 1.42, r);
+    return pucker + seal + 0.05 * noise(vec3(p * 1.5, 2.0)) + 0.010 * noise(vec3(p * 5.0, 7.0)) + 0.03 * exp(-d * 3.0);
+  }
+  void main() {
+    vec2 p = vL.xz; float d = length(p - uHole);
+    if (d < 0.232 + 0.010 * sin(atan(p.y - uHole.y, p.x - uHole.x) * 7.0)) discard;
+    float e = 0.012, h = height(p);
+    vec3 N = normalize(vec3(h - height(p + vec2(e, 0.0)), e, h - height(p + vec2(0.0, e))));
+    float c = cos(uSpin), s = sin(uSpin); N = vec3(N.x * c + N.z * s, N.y, -N.x * s + N.z * c);
+    vec3 V = normalize(uCam - vP); float ndv = clamp(dot(N, V), 0.0, 1.0);
+    vec3 shine = studio(reflect(-V, N), 0.05) * fresnel(ndv, 0.05) * 0.85;
+    float a = 0.05 + 0.10 * smoothstep(1.33, 1.42, length(p)) + 0.12 * exp(-abs(d - 0.245) * 40.0);
+    float fold = clamp(length(N.xz) * 2.2, 0.0, 1.0) * 0.16; // folds bend the view, so they read a touch darker
+    a += fold;
+    gl_FragColor = developed(vec4(mix(vec3(0.98, 0.93, 0.87), vec3(0.62, 0.50, 0.40), fold / a) * a + shine, clamp(a + shine.g * 0.8, 0.0, 1.0))) * uSeal;
+  }`, { ...OVER, uniforms: { uHole: { value: new THREE.Vector2(hole.x, hole.z) } } }));
+film.position.y = H + 0.012; film.renderOrder = 5;
+cupOut.add(film);
+
+// ---------- timeline ----------
+const spinM = new THREE.Matrix4();
+function pose(t) { // everything except the pearls, t seconds after the pour starts
+  const level = levelAt(t);
+  U.uLevel.value = level; U.uTime.value = reduced ? 0 : t;
+  U.uFlow.value = 1.5 * (1 - Math.exp(-Math.max(t - 1.5, 0) * 0.45));
+  U.uSeal.value = smooth(5.2, 5.7, t);
+  teaBody.visible = teaTop.visible = level > 0.07;
+  const head = 7.4 - 7 * Math.max(0, t - 1.45) ** 2 * 2.2, tail = t > 4.55 ? 7.4 - 8 * (t - 4.55) ** 2 * 2.2 : 7.4;
+  streamSpan.value.set(Math.max(head, level - 0.12), tail);
+  stream.visible = t > 1.45 && tail > level;
+  const down = 1 - (1 - clamp01((t - 5.75) / 0.42)) ** 3, wobble = t > 6.17 ? Math.sin((t - 6.17) * 26) * 0.03 * Math.exp(-(t - 6.17) * 7) : 0;
+  straws.forEach(s => { s.position.copy(STRAW.from).addScaledVector(strawAxis, (1 - down) * 4.5 + wobble); s.visible = t > 5.75; });
+  const foamy = smooth(4.4, 5.2, t);
+  bubbles.visible = foamy > 0;
+  if (foamy > 0 && foamy !== bubbles.userData.done) {
+    bubbleSpots.forEach(([x, z, s], i) => bubbles.setMatrixAt(i, M.compose(P0.set(x, FULL - 0.012, z), Q0, S.set(s, s * 0.75, s).multiplyScalar(foamy))));
+    bubbles.instanceMatrix.needsUpdate = true; bubbles.userData.done = foamy;
+  }
+  ice.forEach((cube, i) => {
+    const d = cube.userData, a = t - d.drop, rest = level + d.up;
+    let y = 6.8 - 8 * a * a * 1.6, turn = 0, wet = 0;
+    const hit = Math.sqrt((6.8 - rest) / 12.8);
+    if (a > hit) { const b = a - hit; y = rest - Math.sin(b * 6.5) * 0.34 * Math.exp(-b * 2.2) + (reduced ? 0 : Math.sin(t * 1.2 + i * 1.9) * 0.012); turn = Math.exp(-b * 2) * Math.sin(b * 5) * 0.4; wet = 1; }
+    else turn = (hit - a) * 2;
+    cube.visible = a > 0;
+    cube.position.set(d.x, y, d.z);
+    cube.rotation.set(d.tx + turn, d.ty + turn * 0.6, d.tz + (reduced ? 0 : Math.sin(t * 0.9 + i) * 0.012));
+    cube.userData.wet = wet;
+  });
+}
+
+let elapsed = 0, spin = 0.22, dragX = null, turnY = reduced ? 4.5 : 3.1, frame = 0, baked = false;
+function restart() {
+  resetPearls(); elapsed = owed = 0; baked = false;
+  if (reduced) { while (!asleep) step(1 / 120); elapsed = 60; }
+}
+document.querySelector("#again").onclick = restart;
+
+// ---------- spin and draw ----------
+host.addEventListener("pointerdown", e => { dragX = e.clientX; spin = 0; host.setPointerCapture(e.pointerId); });
+host.addEventListener("pointermove", e => {
+  if (dragX === null) return;
+  const d = (e.clientX - dragX) * 0.01;
+  turnY += d; spin = d * 40; dragX = e.clientX;
+});
+for (const end of ["pointerup", "pointercancel"]) host.addEventListener(end, () => (dragX = null));
+
+const fit = () => {
+  const w = host.clientWidth, h = host.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h);
+  renderer.getDrawingBufferSize(U.uRes.value);
+  interior.setSize(U.uRes.value.x, U.uRes.value.y);
+  camera.aspect = w / h;
+  // back the camera off on narrow screens so the whole cup and straw fit
+  const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const distance = Math.max(3.25 / half, 1.86 / (half * camera.aspect));
+  camera.position.set(0, 2.72 + distance * 0.215, distance);
+  camera.lookAt(0, 2.72, 0);
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  U.uCam.value.copy(camera.position);
+  U.uUnit.value = U.uRes.value.y / (2 * half * distance);
+};
+new ResizeObserver(fit).observe(host);
+
+// slower phones: quietly lower the resolution until it runs smoothly, and undo it if that was not the bottleneck
+let slow = 0, counted = 0, before = null, settledRatio = false;
+function pace(ms) {
+  if (settledRatio || ms > 120) return; // over 120 ms is a hidden tab, not a slow phone
+  slow += ms;
+  if (++counted < 45) return;
+  const average = slow / counted, ratio = renderer.getPixelRatio();
+  slow = counted = 0;
+  const resize = r => { renderer.setPixelRatio(r); fit(); };
+  if (before && average > before.average * 0.9) { resize(before.ratio); settledRatio = true; return; }
+  if (average < 22 || ratio <= 1) { before = null; return; }
+  before = { average, ratio };
+  resize(Math.max(1, ratio * 0.8));
+}
+let onScreen = true;
+// When the story holds this page, it says when the cup is on screen.
+const embedded = parent !== window;
+let wanted = !embedded;
+if (embedded) {
+  const tell = message => parent.postMessage(message, location.origin);
+  addEventListener("message", e => {
+    if (e.origin !== location.origin || e.source !== parent) return;
+    if (e.data.type === "cup-show") { wanted = e.data.on; if (wanted && host.classList.contains("ready")) { restart(); last = performance.now(); } }
+  });
+  new MutationObserver(() => tell({ type: "cup-count", value: label.textContent })).observe(label, { childList: true, characterData: true, subtree: true });
+  new MutationObserver((_, o) => { if (host.classList.contains("ready")) { tell({ type: "cup-ready" }); o.disconnect(); } }).observe(host, { attributes: true });
+  // A drag spins the cup and holds the story; a tap still moves it on.
+  let from = null;
+  host.addEventListener("pointerdown", e => { from = e.clientX; tell({ type: "cup-hold", on: true }); });
+  host.addEventListener("pointerup", e => { tell({ type: "cup-hold", on: false }); if (from !== null && Math.abs(e.clientX - from) < 8) tell({ type: "cup-tap", x: e.clientX / innerWidth }); from = null; });
+  host.addEventListener("pointercancel", () => { tell({ type: "cup-hold", on: false }); from = null; });
+  addEventListener("keydown", e => tell({ type: "cup-key", key: e.key }));
+}
+new IntersectionObserver(([e]) => (onScreen = e.isIntersecting)).observe(host);
+
+function draw() {
+  frame++;
+  cup.rotation.y = cupOut.rotation.y = turnY; U.uSpin.value = turnY;
+  pose(elapsed);
+  if (!asleep || !baked) placePearls();
+  cup.updateMatrixWorld();
+  ice.forEach((cube, i) => {
+    cube.material.uniforms.uTurn.value.setFromMatrix4(cube.matrixWorld);
+    iceSpots.value[i].setFromMatrixPosition(cube.matrixWorld).setW(cube.userData.wet);
+  });
+  // the tea wall only needs repainting while the milk is still swirling
+  const swirling = elapsed < 12;
+  if (!baked || (swirling && frame % 3 === 0)) { renderer.setRenderTarget(bakeTarget); renderer.render(bakeScene, bakeCamera); baked = !swirling && asleep; }
+  renderer.setRenderTarget(interior); renderer.clear(); renderer.render(inside, camera);
+  renderer.setRenderTarget(null); renderer.clear(); renderer.render(outside, camera);
+}
+
+let last = 0;
+function tick(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  pace(now - last);
+  last = now;
+  if (!onScreen || !wanted) return;
+  if (!reduced) {
+    elapsed += dt;
+    owed = asleep ? 0 : owed + dt;
+    while (owed > 1 / 120 && !asleep) { step(1 / 120); owed -= 1 / 120; }
+  }
+  if (dragX === null) {
+    spin += ((reduced ? 0 : 0.22) - spin) * dt * 1.5;
+    if (!reduced) turnY += spin * dt;
+  }
+  if (U.uRes.value.x > 1) draw();
+}
+
+// Get everything ready out of sight, so the first visible frame is already smooth.
+async function prepare() {
+  const times = (bobaLab.times = {}), mark = name => (times[name] = Math.round(performance.now()));
+  mark("scene built");
+  fit();
+  const jobs = [[bakeTarget, bakeScene, bakeCamera], [interior, inside, camera], [null, outside, camera]].map(([target, scene, view]) => {
+    renderer.setRenderTarget(target);
+    return renderer.compileAsync(scene, view); // the browser compiles these in parallel, off the main thread
+  });
+  renderer.setRenderTarget(null);
+  mark("shaders sent");
+  U.uDrops.value = await condensation();
+  mark("drops painted");
+  await Promise.all(jobs);
+  mark("shaders ready");
+  // rehearsal: one full cup, drawn invisibly, uploads every texture and shape; a few more show how fast this device is
+  resetPearls();
+  pearls.forEach((b, i) => { const a = i * 2.4, d = 1.15 * Math.sqrt((i % 34 + 0.5) / 34); b.p.set(Math.cos(a) * d * 0.85, 0.25 + Math.floor(i / 34) * 0.33, Math.sin(a) * d * 0.85); b.q.copy(b.p); b.live = true; });
+  elapsed = 5.9;
+  const gl = renderer.getContext(), pixel = new Uint8Array(4);
+  const rehearse = () => { const t = performance.now(); baked = false; draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); return performance.now() - t; };
+  if (U.uRes.value.x > 1) {
+    rehearse(); await breathe();
+    // compare full size with a tiny picture: the difference is what the pixels really cost on this device
+    const quickest = () => Math.min(rehearse(), rehearse()), resize = r => { renderer.setPixelRatio(r); fit(); };
+    const ratio = renderer.getPixelRatio(), full = quickest();
+    resize(ratio * 0.25); rehearse();
+    const cost = Math.max(full - quickest(), 0.1) / 0.94, best = cost > 11 ? Math.max(1.2, ratio * Math.sqrt(11 / cost)) : ratio;
+    resize(Math.min(best, ratio)); rehearse();
+    bobaLab.rehearsal = { cost, ratio: renderer.getPixelRatio() };
+  }
+  restart();
+  if (U.uRes.value.x > 1) draw();
+  host.classList.add("ready");
+  last = performance.now();
+  mark("pouring");
+  renderer.setAnimationLoop(tick);
+}
+window.bobaLab = { // for checking the scene from the console
+  pearls, renderer, step, draw, fit, inside, outside,
+  look(angle, seconds = 60) { if (seconds < elapsed) restart(); while (!asleep && clock < seconds) step(1 / 120); elapsed = seconds; turnY = angle; baked = false; renderer.setAnimationLoop(draw); draw(); }
+};
+bobaLab.ready = prepare();
+</script>
+</body>
+</html>

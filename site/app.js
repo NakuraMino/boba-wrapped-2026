@@ -77,6 +77,29 @@
       S.SHORT.map((m, i) => `<em>${m}</em>${S.people.map(p => mini(p, p.months[i])).join("")}`).join("") + `</div>`;
   }
 
+  // ---------- 3D cup ----------
+  // One hidden frame, loaded at the start so the cup is ready when its scene comes.
+  // If it never gets ready (no WebGL, no connection) the flat cup stays.
+  const frame = document.createElement("iframe");
+  frame.id = "cup3d";
+  frame.src = "cup3d.html";
+  frame.title = "3D cup of boba. Drag to spin.";
+  frame.tabIndex = -1;
+  let cupReady = false, cupOn = false;
+  const toCup = message => frame.contentWindow && frame.contentWindow.postMessage(message, location.origin);
+  function placeCup() {
+    const slot = $("[data-cup-slot]");
+    if (!cupOn || !slot) return;
+    Object.assign(frame.style, { left: slot.offsetLeft + "px", top: slot.offsetTop + "px", width: slot.offsetWidth + "px", height: slot.offsetHeight + "px" });
+  }
+  function showCup(on) {
+    cupOn = on;
+    frame.classList.toggle("on", on);
+    placeCup();
+    toCup({ type: "cup-show", on });
+  }
+  addEventListener("resize", placeCup);
+
   // ---------- scenes ----------
   const scenes = [];
 
@@ -93,9 +116,13 @@
     theme: "brown", ms: 7500,
     html: () => `<p class="kicker">Between the ${S.people.length} of you</p>
       <div class="big" data-count></div><h2>bobas</h2>
-      ${cup(S.total)}
+      <div class="cup-slot" data-cup-slot>${cupReady ? "" : cup(S.total)}</div>
       <p class="lead">That's about ${S.perWeek} a week. One pearl for each.</p>`,
-    run: el => countUp($("[data-count]", el), S.total, 2000)
+    run(el) {
+      this.ms = cupReady ? 13000 : 7500; // the pour takes longer than the flat cup
+      if (cupReady) { $("[data-count]", el).textContent = "0"; showCup(true); }
+      else countUp($("[data-count]", el), S.total, 2000);
+    }
   });
 
   scenes.push({
@@ -244,6 +271,7 @@
     elapsed = 0;
     frames.forEach(cancelAnimationFrame);
     frames = [];
+    showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
     story.style.setProperty("--person", sc.color || "");
@@ -298,7 +326,7 @@
     if (story.hidden) return;
     if (e.key === "ArrowRight") go(index + 1);
     else if (e.key === "ArrowLeft") go(index - 1);
-    else if (e.key === " " && !e.target.closest("button, a")) { e.preventDefault(); stopped = !stopped; syncPause(); }
+    else if (e.key === " " && !(e.target.closest && e.target.closest("button, a"))) { e.preventDefault(); stopped = !stopped; syncPause(); }
   });
 
   // ---------- explore page ----------
@@ -352,6 +380,18 @@
     if (on) scrollTo(0, 0);
   }
   addEventListener("hashchange", route);
+
+  addEventListener("message", e => {
+    if (e.origin !== location.origin || e.source !== frame.contentWindow) return;
+    const m = e.data;
+    if (m.type === "cup-ready") cupReady = true;
+    else if (m.type === "cup-hold") { held = m.on; syncPause(); }
+    else if (!cupOn) return;
+    else if (m.type === "cup-count") { const n = $("[data-count]", stage); if (n) n.textContent = m.value; }
+    else if (m.type === "cup-tap") go(index + (m.x < 0.3 ? -1 : 1));
+    else if (m.type === "cup-key") document.dispatchEvent(new KeyboardEvent("keydown", { key: m.key }));
+  });
+  story.appendChild(frame);
 
   go(0);
   route();
