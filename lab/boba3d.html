@@ -123,13 +123,13 @@ vec4 teaTexel(vec3 E) {
 vec3 teaLight(vec3 N) {
   float k = clamp(dot(N, normalize(KEY)) * 0.62 + 0.38, 0.0, 1.0);
   float r = pow(clamp(dot(N, normalize(vec3(0.82, 0.15, 0.1))), 0.0, 1.0), 3.0);
-  return vec3(0.52, 0.47, 0.43) + vec3(0.86, 0.80, 0.72) * k + vec3(0.30, 0.17, 0.06) * r;
+  return vec3(0.52, 0.47, 0.43) + vec3(0.86, 0.80, 0.72) * k + vec3(0.14, 0.10, 0.06) * r;
 }
 vec3 teaTopColor(vec3 P) {
   float a = uSpin, c = cos(a), s = sin(a);
   vec3 p = vec3(P.x * c - P.z * s, 0.0, P.x * s + P.z * c);
   float w = fbm2(p * 1.7 + uFlow), m = fbm2(p * 2.6 + w * 2.4 + 3.0);
-  return mix(vec3(0.48, 0.295, 0.155), vec3(0.76, 0.58, 0.395), smoothstep(0.28, 0.72, m));
+  return mix(vec3(0.46, 0.29, 0.165), vec3(0.66, 0.48, 0.32), smoothstep(0.28, 0.72, m));
 }
 // Fade a thing into the tea by how much tea lies between it and the wall.
 void soak(vec3 P, float clear, out vec3 tea, out vec3 T) {
@@ -140,7 +140,7 @@ void soak(vec3 P, float clear, out vec3 tea, out vec3 T) {
   float A = e.x * e.x + e.z * e.z - m * m * e.y * e.y, B = P.x * e.x + P.z * e.z - m * e.y * r0, C = P.x * P.x + P.z * P.z - r0 * r0;
   float t = max((-B + sqrt(max(B * B - A * C, 0.0))) / A, 0.0);
   float up = e.y > 0.001 ? (uLevel - P.y) / e.y : 99.0;
-  float k = mix(1.7, 4.6, smoothstep(0.6, 2.4, P.y)) * clear;
+  float k = mix(2.5, 6.2, smoothstep(0.6, 2.4, P.y)) * clear;
   if (up < t) { t = up; vec3 E = P + e * t; tea = teaTopColor(E) * teaLight(vec3(0,1,0)); k *= 1.3; }
   else { vec3 E = P + e * t; tea = teaTexel(E).rgb * teaLight(normalize(vec3(E.x, 0.0, E.z))); }
   T = exp(-t * k * vec3(0.86, 1.0, 1.16));
@@ -190,10 +190,10 @@ const bakeQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5
     vec3 warp = vec3(fbm2(p * 0.9 + uFlow), fbm2(p * 0.9 + 7.0 - uFlow), fbm2(p * 0.9 + 13.0)) - 0.5;
     float cloud = fbm(p * vec3(1.5, 0.75, 1.5) + warp * 3.2 + uFlow * 0.5);
     float wisp = fbm(p * vec3(3.4, 1.3, 3.4) + warp * 4.5 + 5.0);
-    vec3 cream = vec3(0.74, 0.565, 0.385), milk = vec3(0.50, 0.312, 0.172);
+    vec3 cream = vec3(0.55, 0.355, 0.205), milk = vec3(0.42, 0.250, 0.135);
     vec3 col = mix(milk, cream, smoothstep(0.9, 3.5, y + (cloud - 0.5) * 3.4));
-    col = mix(col, cream * 1.03, smoothstep(0.50, 0.72, wisp) * 0.60);
-    col *= mix(vec3(0.74, 0.66, 0.58), vec3(1.05), smoothstep(0.30, 0.56, cloud * 0.6 + wisp * 0.4));
+    col = mix(col, vec3(0.76, 0.60, 0.43), smoothstep(0.46, 0.70, wisp) * 0.70); // swirls of cream
+    col *= mix(vec3(0.91, 0.88, 0.85), vec3(1.02), smoothstep(0.30, 0.56, cloud * 0.6 + wisp * 0.4));
     // brown sugar: thickness of syrup, coloured by how much light it swallows
     float pool = smoothstep(1.75, 0.0, y + (cloud - 0.5) * 2.0 + (wisp - 0.5) * 0.7) * 1.35;
     float n1 = noise(ring * 3.1 + vec3(warp.x * 1.3, y * 0.30, warp.z * 1.3) + 3.0);
@@ -204,7 +204,7 @@ const bakeQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5
     float thin = smoothstep(0.54, 0.80, n2 * 0.8 + wisp * 0.2);
     float feather = 0.55 + 0.9 * smoothstep(0.3, 0.7, fbm2(p * vec3(7.0, 1.6, 7.0) + warp * 5.0));
     float syrup = pool + (broad * 1.9 + thin * 0.9) * hang * feather;
-    col *= exp(-syrup * vec3(0.62, 1.42, 2.35));
+    col *= exp(-syrup * vec3(0.55, 1.15, 1.80));
     gl_FragColor = vec4(sqrt(col), clamp((broad * 1.2 + thin * 0.5) * hang * feather * 0.6, 0.0, 1.0));
   }` }));
 bakeQuad.frustumCulled = false;
@@ -423,7 +423,8 @@ const teaBody = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 96, 48, true)
     vec3 N = normalize(vN), V = normalize(uCam - vP);
     vec3 col = teaTexel(vP).rgb * teaLight(N);
     float lip = smoothstep(0.07, 0.0, uLevel - vP.y);
-    col = mix(col, vec3(0.93, 0.76, 0.56) * teaLight(N), lip * 0.55);
+    col *= mix(0.80, 1.03, pow(clamp(dot(N, V), 0.0, 1.0), 0.6)); // rounded, solid body
+    col = mix(col, vec3(0.76, 0.58, 0.40) * teaLight(N), lip * 0.55);
     gl_FragColor = vec4(col, 1.0);
   }`, { depthWrite: false }));
 teaBody.frustumCulled = false; teaBody.renderOrder = 1;
@@ -473,7 +474,7 @@ const stream = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 24, 60, true).
     vec3 N = normalize(vN), V = normalize(uCam - vP);
     N = normalize(N + 0.35 * vec3(0.0, noise(vec3(vP.x * 9.0, vS * 2.6 + uTime * 20.0, vP.z * 9.0)) - 0.5, 0.0));
     float m = noise(vec3(vP.x * 13.0, vS * 1.2 + uTime * 9.0, vP.z * 13.0));
-    vec3 col = mix(vec3(0.52, 0.33, 0.18), vec3(0.76, 0.585, 0.40), m) * teaLight(N);
+    vec3 col = mix(vec3(0.46, 0.29, 0.165), vec3(0.66, 0.48, 0.32), m) * teaLight(N);
     col += studio(reflect(-V, N), 0.08) * fresnel(dot(N, V), 0.04);
     gl_FragColor = vec4(sink(col, vP, 1.0), 1.0);
   }`, { uniforms: { uSpan: streamSpan } }));
