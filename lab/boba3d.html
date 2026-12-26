@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D boba test</title>
+<style>
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; align-items: center; overflow: hidden;
+         font-family: "Trebuchet MS", system-ui, sans-serif; color: #4e382e; text-align: center;
+         background: radial-gradient(circle at 50% 45%, #fffaf3 0%, #f2e2cd 60%, #e3ccb2 100%); }
+  h1 { margin: 20px 0 0; font-size: 64px; line-height: 1; }
+  p { margin: 4px 0; font-size: 18px; }
+  #view { flex: 1; width: 100%; max-width: 600px; min-height: 0; touch-action: none; cursor: grab; }
+  canvas { display: block; }
+  button { font: inherit; border: 0; border-radius: 30px; padding: 10px 22px; margin: 6px 0 16px; background: #fff9f0; color: inherit; cursor: pointer; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<h1 id="count">0</h1>
+<p>bobas between you. Drag to spin.</p>
+<div id="view"></div>
+<button id="again">Pour again</button>
+
+<script src="../site/data.js"></script>
+<script type="module">
+import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+
+const total = window.BOBA.people.reduce((t, p) => t + p.months.reduce((a, b) => a + b, 0), 0);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const host = document.querySelector("#view");
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+host.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const studio = new THREE.Scene();
+studio.add(new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16), new THREE.MeshBasicMaterial({ color: 0x8a7563, side: THREE.BackSide })));
+const softbox = (w, h, x, y, z, power, color = 0xfff4e6) => {
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
+  panel.position.set(x, y, z);
+  panel.lookAt(0, 0, 0);
+  studio.add(panel);
+};
+softbox(6, 11, -9, 5, 7, 5);
+softbox(2.5, 12, 11, 2, 3, 3, 0xffe2c0);
+softbox(10, 5, 0, 12, 0, 2.5);
+softbox(20, 8, 0, -9, 4, 1.2, 0xf3d9b8);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(studio, 0.03).texture;
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 60);
+const key = new THREE.DirectionalLight(0xfff1dd, 2.2);
+key.position.set(-4, 6, 5);
+scene.add(key);
+const back = new THREE.DirectionalLight(0xffb870, 2.4);
+back.position.set(4, 2, -4);
+scene.add(back);
+
+const cup = new THREE.Group();
+scene.add(cup);
+
+// Cup shape: height 4.2, wider at the top.
+const H = 4.2;
+const radius = y => 1.06 + 0.42 * (y / H);
+const lathe = (points, segments = 96) => new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), segments);
+const range = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * (i / n));
+
+// ---------- milk tea with brown sugar streaks ----------
+const PEARL = 0.165, LEVEL = 3.65, PILE = 2.3;
+const teaRadius = y => {
+  const t = THREE.MathUtils.smoothstep(y, PILE - 0.4, PILE + 0.3);
+  return radius(y) - THREE.MathUtils.lerp(0.15, 0.09, t); // pearls sit half sunk into the tea
+};
+const teaUniforms = { uTime: { value: 0 }, uMix: { value: 0 } };
+const teaMaterial = new THREE.ShaderMaterial({
+  uniforms: teaUniforms,
+  vertexShader: `
+    varying vec3 vPos; varying vec3 vNormalView;
+    void main() {
+      vPos = position; vNormalView = normalize(normalMatrix * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float uTime, uMix;
+    varying vec3 vPos; varying vec3 vNormalView;
+    float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+    float noise(vec3 p) {
+      vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+                 mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+    }
+    float fbm(vec3 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; } return v; }
+    void main() {
+      vec3 p = vPos;
+      vec3 warp = vec3(fbm(p * 1.3 + uTime * 0.08), fbm(p * 1.3 + 7.0 - uTime * 0.06), fbm(p * 1.3 + 13.0));
+      float cloud = fbm(p * vec3(1.6, 0.9, 1.6) + warp * 2.2);
+      vec3 tea = vec3(0.60, 0.37, 0.21), cream = vec3(0.93, 0.80, 0.62), sugar = vec3(0.34, 0.16, 0.06);
+      float blend = smoothstep(0.0, 1.0, uMix * 1.6 - (1.0 - p.y / 4.2) * 0.6);
+      vec3 milky = mix(vec3(0.76, 0.56, 0.37), cream, smoothstep(0.35, 0.68, cloud));
+      vec3 color = mix(tea, milky, blend);
+      // tiger stripes running down the wall
+      float streak = fbm(vec3(p.x * 4.5, p.y * 0.55, p.z * 4.5) + warp);
+      color = mix(color, sugar, smoothstep(0.48, 0.64, streak) * (1.0 - smoothstep(2.4, 3.6, p.y)));
+      vec3 n = normalize(vNormalView);
+      float light = 0.70 + 0.34 * max(dot(n, normalize(vec3(-0.5, 0.6, 0.65))), 0.0);
+      float facing = abs(n.z);
+      float side = 1.0 - step(0.9, n.y);
+      color *= light * mix(0.86, 1.0, smoothstep(0.2, 3.4, p.y));
+      color += side * vec3(0.30, 0.13, 0.02) * pow(1.0 - facing, 2.0);
+      color = mix(color, vec3(0.95, 0.84, 0.66), side * smoothstep(3.42, 3.64, p.y + (cloud - 0.5) * 0.25) * 0.75);
+      float foam = smoothstep(0.55, 0.9, fbm(p * 9.0));
+      color = mix(color, vec3(0.97, 0.89, 0.74), (1.0 - side) * (0.25 + 0.6 * foam * smoothstep(0.55, 1.3, length(p.xz))));
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+const teaProfile = [[0, 0.1], ...range(0.1, LEVEL, 60).map(y => [teaRadius(y), y]), [0, LEVEL]];
+cup.add(new THREE.Mesh(lathe(teaProfile), teaMaterial));
+
+const froth = new THREE.MeshPhysicalMaterial({ color: 0xf1dcbb, roughness: 0.2, clearcoat: 1, transparent: true, opacity: 0.8 });
+const meniscus = new THREE.Mesh(new THREE.TorusGeometry(teaRadius(LEVEL) - 0.012, 0.022, 10, 96), froth);
+meniscus.rotation.x = Math.PI / 2;
+meniscus.position.y = LEVEL;
+cup.add(meniscus);
+const bubbles = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), froth, 220);
+const bubble = new THREE.Object3D();
+for (let i = 0; i < bubbles.count; i++) {
+  const a = Math.random() * Math.PI * 2, r = teaRadius(LEVEL) - 0.03 - Math.random() ** 3 * 0.55;
+  bubble.position.set(Math.cos(a) * r, LEVEL, Math.sin(a) * r);
+  bubble.scale.setScalar(0.012 + Math.random() ** 3 * 0.04);
+  bubble.updateMatrix();
+  bubbles.setMatrixAt(i, bubble.matrix);
+}
+cup.add(bubbles);
+
+// ---------- tapioca pearls ----------
+const slots = [];
+for (let row = 0; slots.length < Math.ceil(total); row++) {
+  const y = 0.1 + PEARL + row * PEARL * 1.72;
+  const r = radius(y) - PEARL - 0.035;
+  const n = Math.floor((Math.PI * 2 * r) / (PEARL * 2.02));
+  for (let i = 0; i < n && slots.length < Math.ceil(total); i++) {
+    const a = ((i + (row % 2) * 0.5) / n) * Math.PI * 2 + row * 0.37;
+    slots.push(new THREE.Vector3(Math.cos(a) * r, y + (Math.random() - 0.5) * 0.05, Math.sin(a) * r));
+  }
+}
+const pearlShape = new THREE.SphereGeometry(PEARL, 40, 28);
+const vertex = new THREE.Vector3();
+for (let i = 0; i < pearlShape.attributes.position.count; i++) {
+  vertex.fromBufferAttribute(pearlShape.attributes.position, i);
+  const k = 1 + 0.016 * Math.sin(vertex.x * 31 + 1.7) * Math.sin(vertex.y * 27 + 0.4) + 0.011 * Math.sin(vertex.z * 39 + vertex.x * 17);
+  vertex.multiplyScalar(k);
+  pearlShape.attributes.position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+}
+pearlShape.computeVertexNormals();
+const tapioca = new THREE.MeshPhysicalMaterial({ roughness: 0.36, clearcoat: 0.7, clearcoatRoughness: 0.16, envMapIntensity: 0.75 });
+tapioca.onBeforeCompile = shader => {
+  // light bleeding through the chewy edge
+  shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+    float edge = 1.0 - abs(dot(normal, normalize(vViewPosition)));
+    totalEmissiveRadiance += vec3(0.11, 0.030, 0.004) * pow(edge, 2.2);`);
+};
+const pearls = new THREE.InstancedMesh(pearlShape, tapioca, slots.length);
+pearls.frustumCulled = false;
+const looks = slots.map((slot, i) => {
+  pearls.setColorAt(i, new THREE.Color().setHSL(0.055 + Math.random() * 0.02, 0.6, 0.012 + Math.random() * 0.016));
+  return {
+    turn: new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6),
+    shape: new THREE.Vector3(1 + Math.random() * 0.09, 0.92 + Math.random() * 0.1, 1 + Math.random() * 0.09)
+  };
+});
+cup.add(pearls);
+
+// ---------- ice ----------
+const iceMaterial = new THREE.MeshPhysicalMaterial({ color: 0xfff6ea, roughness: 0.06, transparent: true, opacity: 0.45, clearcoat: 1, envMapIntensity: 1.6, depthWrite: false });
+const ice = [[-0.5, 0.35, 0.2], [0.45, 0.5, 1.1], [0.1, -0.6, 2.0], [-0.35, -0.35, 0.7]].map(([x, z, turn]) => {
+  const cube = new THREE.Mesh(new RoundedBoxGeometry(0.62, 0.55, 0.62, 5, 0.12), iceMaterial);
+  cube.position.set(x, LEVEL + 0.03, z);
+  cube.rotation.set(turn * 0.3, turn, turn * 0.2);
+  cup.add(cube);
+  return cube;
+});
+
+// ---------- clear plastic: glows at the edges, with soft studio highlights ----------
+const glass = strength => new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.FrontSide,
+  uniforms: { uStrength: { value: strength } },
+  vertexShader: `
+    varying vec3 vN; varying vec3 vV;
+    void main() {
+      vec4 local = vec4(position, 1.0);
+      vec3 n = normal;
+      #ifdef USE_INSTANCING
+        local = instanceMatrix * local; n = mat3(instanceMatrix) * n;
+      #endif
+      vec4 mv = modelViewMatrix * local;
+      vN = normalize(normalMatrix * n); vV = -mv.xyz;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform float uStrength;
+    varying vec3 vN; varying vec3 vV;
+    void main() {
+      vec3 n = normalize(vN), v = normalize(vV);
+      float rim = pow(1.0 - abs(dot(n, v)), 2.6);
+      float wide = smoothstep(0.10, 0.0, abs(n.x + 0.62)) * 0.32;
+      float thin = smoothstep(0.035, 0.0, abs(n.x - 0.74)) * 0.55;
+      float spark = pow(max(dot(n, normalize(vec3(-0.45, 0.55, 0.7))), 0.0), 90.0);
+      float a = clamp((0.04 + rim * 0.65 + wide + thin) * uStrength + spark, 0.0, 0.92);
+      gl_FragColor = vec4(vec3(1.0, 0.99, 0.97), a);
+    }`
+});
+const shell = new THREE.Mesh(lathe([[0, 0], [radius(0) - 0.08, 0], [radius(0.1), 0.1], ...range(0.3, H, 20).map(y => [radius(y), y])]), glass(1));
+shell.renderOrder = 3;
+cup.add(shell);
+const rim = new THREE.Mesh(new THREE.TorusGeometry(radius(H) + 0.02, 0.06, 20, 96),
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.1, transparent: true, opacity: 0.65, clearcoat: 1 }));
+rim.rotation.x = Math.PI / 2;
+rim.position.y = H;
+cup.add(rim);
+
+// ---------- straw ----------
+const stripes = document.createElement("canvas");
+stripes.width = stripes.height = 64;
+const g = stripes.getContext("2d");
+g.fillStyle = "#efa3ad"; g.fillRect(0, 0, 64, 64);
+g.fillStyle = "#fbd7db"; g.fillRect(0, 0, 14, 64);
+const strawTexture = new THREE.CanvasTexture(stripes);
+strawTexture.colorSpace = THREE.SRGBColorSpace;
+strawTexture.wrapS = THREE.RepeatWrapping;
+strawTexture.repeat.set(5, 1);
+const straw = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 5.2, 40, 1, true),
+  new THREE.MeshPhysicalMaterial({ map: strawTexture, roughness: 0.25, clearcoat: 1, side: THREE.DoubleSide }));
+straw.position.set(0.42, 3.55, -0.1);
+straw.rotation.z = -0.17;
+cup.add(straw);
+
+// ---------- condensation ----------
+const drops = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 10), glass(0.75), 380);
+const dummy = new THREE.Object3D();
+for (let i = 0; i < drops.count; i++) {
+  const y = 0.25 + Math.pow(Math.random(), 0.8) * (LEVEL - 0.3), a = Math.random() * Math.PI * 2, r = radius(y);
+  const s = 0.008 + Math.pow(Math.random(), 4) * 0.045;
+  dummy.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+  dummy.lookAt(0, y, 0);
+  dummy.scale.set(s, s * 1.25, s * 0.55);
+  dummy.updateMatrix();
+  drops.setMatrixAt(i, dummy.matrix);
+}
+drops.renderOrder = 4;
+cup.add(drops);
+
+// ---------- soft shadow under the cup ----------
+const soft = document.createElement("canvas");
+soft.width = soft.height = 256;
+const s2 = soft.getContext("2d");
+const fade = s2.createRadialGradient(128, 128, 20, 128, 128, 128);
+fade.addColorStop(0, "rgba(90,55,30,.45)");
+fade.addColorStop(1, "rgba(90,55,30,0)");
+s2.fillStyle = fade; s2.fillRect(0, 0, 256, 256);
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 4.6), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(soft), transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2;
+shadow.position.y = -0.02;
+scene.add(shadow);
+
+const glow = document.createElement("canvas");
+glow.width = glow.height = 128;
+const g3 = glow.getContext("2d");
+const amber = g3.createRadialGradient(64, 64, 4, 64, 64, 64);
+amber.addColorStop(0, "rgba(232,150,60,.55)");
+amber.addColorStop(1, "rgba(232,150,60,0)");
+g3.fillStyle = amber; g3.fillRect(0, 0, 128, 128);
+const caustic = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.7), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(glow), transparent: true, depthWrite: false }));
+caustic.rotation.x = -Math.PI / 2;
+caustic.position.set(1.1, -0.01, 0.7);
+scene.add(caustic);
+
+// ---------- pouring ----------
+let start = performance.now();
+document.querySelector("#again").onclick = () => (start = performance.now());
+function place(seconds) {
+  let landed = 0;
+  slots.forEach((slot, i) => {
+    const t = reduced ? 99 : seconds - i * 0.022;
+    const size = i === slots.length - 1 ? Math.cbrt(total - i) || 1 : 1;
+    const drop = 6 - slot.y, g = 16, hit = Math.sqrt((2 * drop) / g);
+    let y = slot.y, spread = 1, scale = size;
+    if (t < 0) scale = 0;
+    else if (t < hit) { y = 6 - 0.5 * g * t * t; spread = 0.25 + 0.75 * (t / hit) ** 2; }
+    else {
+      landed += i === slots.length - 1 ? total - i : 1;
+      const after = t - hit;
+      y = slot.y + Math.abs(Math.sin(after * 11)) * 0.22 * Math.exp(-after * 6);
+    }
+    dummy.position.set(slot.x * spread, y, slot.z * spread);
+    dummy.rotation.copy(looks[i].turn);
+    dummy.scale.copy(looks[i].shape).multiplyScalar(scale);
+    dummy.updateMatrix();
+    pearls.setMatrixAt(i, dummy.matrix);
+  });
+  pearls.instanceMatrix.needsUpdate = true;
+  document.querySelector("#count").textContent = Math.round(landed * 100) / 100;
+}
+
+// ---------- spin and draw ----------
+let spin = 0.25, dragX = null;
+host.addEventListener("pointerdown", e => { dragX = e.clientX; host.setPointerCapture(e.pointerId); });
+host.addEventListener("pointermove", e => {
+  if (dragX === null) return;
+  const d = (e.clientX - dragX) * 0.01;
+  cup.rotation.y += d; spin = d * 40; dragX = e.clientX;
+});
+host.addEventListener("pointerup", () => (dragX = null));
+host.addEventListener("pointercancel", () => (dragX = null));
+
+new ResizeObserver(() => {
+  const w = host.clientWidth, h = host.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  // back the camera off on narrow screens so the whole cup and straw fit
+  const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const distance = Math.max(3.4 / half, 2.0 / (half * camera.aspect));
+  camera.position.set(0, 3.0 + distance * 0.27, distance);
+  camera.lookAt(0, 2.95, 0);
+  camera.updateProjectionMatrix();
+}).observe(host);
+
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  const seconds = (now - start) / 1000;
+  place(seconds);
+  teaUniforms.uTime.value = reduced ? 0 : seconds;
+  teaUniforms.uMix.value = reduced ? 1 : Math.min(seconds / 5, 1);
+  if (dragX === null) {
+    spin += (0.25 - spin) * dt * 1.5;
+    if (!reduced) cup.rotation.y += spin * dt;
+  }
+  ice.forEach((cube, i) => (cube.position.y = LEVEL + 0.03 + Math.sin(seconds * 1.4 + i) * 0.025));
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

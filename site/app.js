@@ -1,0 +1,359 @@
+(function () {
+  const S = window.STATS, B = window.BOBA, C = window.CHARTS;
+  const $ = (s, root = document) => root.querySelector(s);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const fmt = S.fmt;
+  let guess = null;
+
+  // ---------- small animation helpers (timers are cleared on every scene change) ----------
+  let frames = [];
+  function tween(ms, step, delay = 0) {
+    if (reduced) return step(1);
+    step(0);
+    let start = null;
+    const tick = now => {
+      if (start === null) start = now + delay;
+      const k = Math.max(0, Math.min(1, (now - start) / ms));
+      step(k);
+      if (k === 1) return;
+      frames.push(requestAnimationFrame(tick));
+    };
+    frames.push(requestAnimationFrame(tick));
+  }
+  const countUp = (node, to, ms = 1400, delay = 0) =>
+    tween(ms, k => (node.textContent = k === 1 ? fmt(to) : Math.floor(to * (1 - (1 - k) ** 3))), delay);
+
+  // ---------- art ----------
+  function cup(count, { max = count, cls = "" } = {}) {
+    // Pearls are packed row by row from the bottom of a tapered cup.
+    const spots = [];
+    for (let row = 0; spots.length < Math.ceil(max); row++) {
+      const y = 262 - row * 11.6;
+      const half = 55 + (262 - y) * 0.11;
+      const n = Math.floor((half * 2) / 12.6);
+      for (let i = 0; i < n; i++) spots.push([100 - (n - 1) * 6.3 + i * 12.6, y]);
+    }
+    const pearls = spots.slice(0, Math.ceil(count)).map(([x, y], i) => {
+      const part = Math.min(1, count - i);
+      return `<circle class="pearl" cx="${x}" cy="${y}" r="${(6 * Math.sqrt(part)).toFixed(2)}" style="animation-delay:${(i * (1.8 / Math.max(count, 1))).toFixed(3)}s"/>`;
+    }).join("");
+    return `<svg class="cup ${cls}" viewBox="0 0 200 290" aria-hidden="true">
+      <rect class="straw" x="112" y="0" width="16" height="200" rx="4" transform="rotate(9 120 100)"/>
+      <path class="tea" d="M31 92H169L157 266Q156 274 147 274H53Q44 274 43 266Z"/>
+      ${pearls}
+      <path class="glass" d="M24 40H176L159 270Q158 280 147 280H53Q42 280 41 270Z"/>
+      <rect class="lid" x="17" y="30" width="166" height="14" rx="7"/>
+    </svg>`;
+  }
+
+  function map() {
+    const marks = S.people.map((p, i) => {
+      const main = p.pins[p.pins.length - 1];
+      return p.pins.map(pin => `<circle cx="${pin.x}" cy="${pin.y}" r="9" fill="${p.color}" class="ring"/>`).join("") +
+        `<g transform="translate(${main.x} ${main.y - 12}) scale(0.85)"><g class="drop" style="animation-delay:${0.3 + i * 0.35}s">
+          <rect x="4" y="-78" width="6" height="30" rx="2" fill="#6b4a3a" transform="rotate(12)"/>
+          <path d="M-22 -52H22L16 0H-16Z" fill="${p.color}"/><rect x="-25" y="-57" width="50" height="7" rx="3.5" fill="#6b4a3a"/>
+          <circle cx="-7" cy="-8" r="4.5" fill="#6b4a3a"/><circle cx="4" cy="-8" r="4.5" fill="#6b4a3a"/><circle cx="-2" cy="-17" r="4.5" fill="#6b4a3a"/>
+        </g></g>`;
+    }).join("");
+    return `<svg class="map" viewBox="0 0 600 340" role="img" aria-label="Map of ${S.people.map(p => p.city).join(", ")}">
+      <path class="land" d="M62 44L150 56L300 66L350 72L392 86L412 72L440 104L470 122L500 118L540 92L566 80L580 106L556 128L524 164L512 196L520 214L494 246L476 262L500 318L482 324L456 284L414 278L372 286L330 280L300 324L268 296L246 262L204 262L168 244L110 232L70 188L50 130Z"/>
+      ${marks}</svg>`;
+  }
+
+  const confetti = () => reduced ? "" : `<div class="confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, i) =>
+    `<i style="left:${(i * 37) % 100}%;animation-delay:${(i % 12) * 0.18}s;background:${i % 4 === 3 ? "#c4a58f" : S.people[i % S.people.length].color}"></i>`).join("")}</div>`;
+
+  // One little cup per person per month, filled to that month's count.
+  let calendars = 0;
+  function calendar() {
+    const uid = ++calendars; // ids must differ between the story and explore copies
+    const max = Math.max(...S.people.flatMap(p => p.months));
+    const mini = (p, v) => `<span class="cell"><svg viewBox="0 0 20 24" aria-hidden="true">
+      <clipPath id="c${uid}-${p.id}-${v}"><path d="M2 2H18L16 22H4Z"/></clipPath>
+      <rect clip-path="url(#c${uid}-${p.id}-${v})" x="0" y="${22 - 20 * (v / max)}" width="20" height="${20 * (v / max)}" fill="${p.color}"/>
+      <path d="M2 2H18L16 22H4Z" fill="none" stroke="#4e382e" stroke-width="1.5" stroke-linejoin="round"/></svg><b>${fmt(v)}</b></span>`;
+    return `<div class="calendar"><span></span>${S.people.map(p => `<strong>${p.name}</strong>`).join("")}` +
+      S.SHORT.map((m, i) => `<em>${m}</em>${S.people.map(p => mini(p, p.months[i])).join("")}`).join("") + `</div>`;
+  }
+
+  // ---------- scenes ----------
+  const scenes = [];
+
+  scenes.push({
+    theme: "cream", ms: 6000,
+    html: () => `<p class="kicker">${S.people.map(p => p.city).join(" · ")}</p>
+      <h1>Boba<br>Wrapped<br>${B.year}</h1>
+      ${cup(9, { cls: "small" })}
+      <p class="lead">${B.year} was a chewy year.</p>
+      <p class="hint">Tap to continue. Hold to pause.</p>`
+  });
+
+  scenes.push({
+    theme: "brown", ms: 7500,
+    html: () => `<p class="kicker">Between the ${S.people.length} of you</p>
+      <div class="big" data-count></div><h2>bobas</h2>
+      ${cup(S.total)}
+      <p class="lead">That's about ${S.perWeek} a week. One pearl for each.</p>`,
+    run: el => countUp($("[data-count]", el), S.total, 2000)
+  });
+
+  scenes.push({
+    theme: "cream", ms: 7500,
+    html: () => `<h2>Three cities,<br>one habit</h2>${map()}
+      <ul class="rows">${S.people.map(p => `<li><i style="background:${p.color}"></i><span><b>${p.name}</b><small>${p.city}</small></span></li>`).join("")}</ul>`
+  });
+
+  const monthRows = i => `<ul class="rows">${[...S.people].sort((a, b) => b.months[i] - a.months[i]).map(p =>
+    `<li><i style="background:${p.color}"></i><span><b>${p.name}</b></span><em>${fmt(p.months[i])}</em></li>`).join("")}</ul>`;
+
+  scenes.push({
+    theme: "taro", ms: 7000,
+    html: () => `${confetti()}<p class="kicker">Your biggest month</p>
+      <h1>${S.MONTHS[S.biggest]}</h1>
+      <div class="big" data-count></div><p class="lead">bobas together. What happened?</p>
+      ${monthRows(S.biggest)}`,
+    run: el => countUp($("[data-count]", el), S.monthTotals[S.biggest])
+  });
+
+  scenes.push({
+    theme: "gray", ms: 7000,
+    html: () => `<p class="kicker">And then there was</p>
+      <h1>${S.MONTHS[S.quietest]}</h1>
+      ${cup(S.monthTotals[S.quietest], { max: S.total, cls: "sad" })}
+      <p class="lead">Only ${fmt(S.monthTotals[S.quietest])} bobas. We don't talk about it.</p>
+      ${monthRows(S.quietest)}`
+  });
+
+  scenes.push({
+    theme: "sun", ms: 7500,
+    html: () => `<div class="sun" aria-hidden="true"></div>
+      <p class="kicker">June to August</p>
+      <h2>${S.summerWins ? "Summer was<br>boba season" : "Your summer<br>in boba"}</h2>
+      <div class="big" data-count></div><p class="lead">bobas, ${S.summerShare}% of your whole year</p>
+      <div class="gang">${S.people.map(p => mascot(p, { dressed: false })).join("")}</div>`,
+    run: el => countUp($("[data-count]", el), S.summer)
+  });
+
+  scenes.push({
+    theme: "brown", ms: 0,
+    html: () => `<p class="kicker">Before we tell you</p><h2>Who drank the most boba in ${B.year}?</h2>
+      <div class="choices">${S.people.map(p => `<button data-guess="${p.id}" style="--c:${p.color}">${mascot(p, { dressed: false })}<span>${p.name}</span></button>`).join("")}</div>
+      <p class="lead" data-said>Lock in your guess.</p>`,
+    run: el => el.querySelectorAll("[data-guess]").forEach(btn => btn.addEventListener("click", () => {
+      guess = btn.dataset.guess;
+      el.querySelectorAll("[data-guess]").forEach(b => b.setAttribute("aria-pressed", b === btn));
+      $("[data-said]", el).textContent = "Locked in. Tap for the reveal.";
+    }))
+  });
+
+  scenes.push({
+    theme: "cream", ms: 9000,
+    html: () => {
+      const [a, b, c] = S.ranked;
+      const step = (p, place) => `<div class="step p${place}">
+        ${mascot(p)}<b>${p.name}</b><em>${fmt(p.total)}</em><div style="background:color-mix(in srgb, ${p.color} 45%, var(--cream))">${place}</div></div>`;
+      const verdict = !guess ? "" : guess === a.id ? "You called it!" : "Not quite what you guessed.";
+      return `${confetti()}<p class="kicker">${verdict}</p><h2>${a.name} takes the crown</h2>
+        <div class="podium">${step(b, 2)}${step(a, 1)}${step(c, 3)}</div>
+        <p class="lead">${a.name} beat ${b.name} by ${fmt(a.total - b.total)}.</p>`;
+    }
+  });
+
+  scenes.push({
+    theme: "matcha", ms: 11000,
+    html: () => `<h2>How it happened</h2><p class="kicker" data-month></p><div class="card" data-chart></div><p class="lead" data-leader></p>`,
+    run: el => {
+      const chart = C.race($("[data-chart]", el));
+      tween(7500, k => {
+        const t = k * 11, i = Math.floor(t + 0.001);
+        chart.draw(t);
+        const order = [...S.people].sort((a, b) => b.cumulative[i] - a.cumulative[i]);
+        $("[data-month]", el).textContent = "Through " + S.MONTHS[i];
+        const gap = order[0].cumulative[i] - order[1].cumulative[i];
+        $("[data-leader]", el).textContent = gap ? `${order[0].name} leads by ${fmt(gap)}` : "Dead heat!";
+      }, 500);
+    }
+  });
+
+  scenes.push({
+    theme: "cream", ms: 9000,
+    html: () => `<h2>Your year in cups</h2>${calendar()}`
+  });
+
+  S.people.forEach(p => scenes.push({
+    theme: "person", color: p.color, ms: 8000,
+    html: () => `<p class="kicker">${p.name} · ${p.city}</p>
+      ${mascot(p)}
+      <h1>${p.title}</h1>
+      <div class="big" data-count></div><p class="lead">bobas</p>
+      <div class="facts">
+        <div><small>Best month</small><b>${S.SHORT[p.best]}</b><small>${fmt(p.max)} bobas</small></div>
+        <div><small>Months won</small><b>${p.won.length}</b><small>${p.shared.length ? `plus ${p.shared.length} shared` : "outright"}</small></div>
+        <div><small>Jul to Dec</small><b>${fmt(p.h2)}</b><small>bobas</small></div>
+        <div><small>Per month</small><b>${fmt(p.average)}</b><small>on average</small></div>
+        <div><small>3+ streak</small><b>${p.streak}</b><small>months in a row</small></div>
+        <div><small>Biggest swing</small><b>${fmt(p.swing.size)}</b><small>${S.SHORT[p.swing.from]} to ${S.SHORT[p.swing.to]}</small></div>
+      </div>
+      <p class="lead">${p.blurb}</p>`,
+    run: el => countUp($("[data-count]", el), p.total)
+  }));
+
+  scenes.push({
+    theme: "brown", ms: 0,
+    html: () => `<div class="preview" data-preview></div>
+      ${B.finalized ? "" : `<p class="note">December is still brewing, so numbers may change.</p>`}
+      <div class="actions">
+        <button data-save>Save image</button>
+        <button data-share hidden>Share</button>
+        <a href="#explore">Explore the numbers</a>
+        <button data-replay>Replay</button>
+      </div>`,
+    run: el => {
+      const fonts = document.fonts ? document.fonts.load('700 96px "Fredoka"').catch(() => {}) : Promise.resolve();
+      fonts.then(window.drawShareCard).then(canvas => {
+        canvas.setAttribute("aria-label", "Summary card with everyone's totals");
+        $("[data-preview]", el).replaceChildren(canvas);
+        const name = `boba-wrapped-${B.year}.png`;
+        $("[data-save]", el).onclick = () => canvas.toBlob(blob => {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        });
+        canvas.toBlob(blob => {
+          const files = [new File([blob], name, { type: "image/png" })];
+          if (!navigator.canShare || !navigator.canShare({ files })) return;
+          const share = $("[data-share]", el);
+          share.hidden = false;
+          share.onclick = () => navigator.share({ files }).catch(() => {});
+        });
+      });
+      $("[data-replay]", el).onclick = () => { guess = null; go(0); };
+    }
+  });
+
+  // ---------- story engine ----------
+  const story = $("#story"), stage = $("#scene"), bars = $("#bars"), pauseBtn = $("#pause");
+  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, last = null;
+  bars.innerHTML = scenes.map(() => "<span><i></i></span>").join("");
+
+  function go(i) {
+    index = Math.max(0, Math.min(scenes.length - 1, i));
+    elapsed = 0;
+    frames.forEach(cancelAnimationFrame);
+    frames = [];
+    const sc = scenes[index];
+    story.dataset.theme = sc.theme;
+    story.style.setProperty("--person", sc.color || "");
+    stage.innerHTML = `<div class="scene">${sc.html()}</div>`;
+    if (sc.run) sc.run(stage.firstElementChild);
+    [...bars.children].forEach((b, n) => (b.firstChild.style.width = n < index || (n === index && (!sc.ms || reduced)) ? "100%" : "0"));
+  }
+
+  const syncPause = () => {
+    paused = stopped || held;
+    pauseBtn.textContent = stopped ? "Play" : "Pause";
+  };
+
+  function clock(now) {
+    const dt = last === null ? 0 : Math.min(now - last, 100);
+    last = now;
+    const sc = scenes[index];
+    if (!paused && !reduced && sc.ms && !story.hidden) {
+      elapsed += dt;
+      bars.children[index].firstChild.style.width = Math.min(100, (elapsed / sc.ms) * 100) + "%";
+      if (elapsed >= sc.ms) go(index + 1);
+    }
+    requestAnimationFrame(clock);
+  }
+
+  let down = null, holdTimer;
+  story.addEventListener("pointerdown", e => {
+    if (e.target.closest("button, a")) return;
+    down = { x: e.clientX, t: performance.now() };
+    holdTimer = setTimeout(() => { held = true; syncPause(); }, 250);
+  });
+  const release = e => {
+    clearTimeout(holdTimer);
+    const wasHeld = held;
+    held = false;
+    syncPause();
+    if (!down || e.type === "pointercancel") return (down = null);
+    const dx = e.clientX - down.x;
+    down = null;
+    if (Math.abs(dx) > 40) return go(index + (dx < 0 ? 1 : -1));
+    if (wasHeld) return;
+    const r = story.getBoundingClientRect();
+    go(index + (e.clientX - r.left < r.width * 0.3 ? -1 : 1));
+  };
+  story.addEventListener("pointerup", release);
+  story.addEventListener("pointercancel", release);
+  $("#prev").onclick = () => go(index - 1);
+  $("#next").onclick = () => go(index + 1);
+  pauseBtn.onclick = () => { stopped = !stopped; syncPause(); };
+  pauseBtn.hidden = reduced;
+  document.addEventListener("keydown", e => {
+    if (story.hidden) return;
+    if (e.key === "ArrowRight") go(index + 1);
+    else if (e.key === "ArrowLeft") go(index - 1);
+    else if (e.key === " " && !e.target.closest("button, a")) { e.preventDefault(); stopped = !stopped; syncPause(); }
+  });
+
+  // ---------- explore page ----------
+  const explore = $("#explore");
+  let built = false;
+  function buildExplore() {
+    built = true;
+    $("#summary").innerHTML = S.ranked.map(p => `<div class="tile"><small><i style="background:${p.color}"></i>${p.name}</small><b>${fmt(p.total)}</b><small>${p.title}</small></div>`).join("");
+    C.monthly($("#monthly"));
+    $("#calendar").innerHTML = calendar();
+    C.race($("#running"), { interactive: true });
+
+    const a = $("#h2h-a"), b = $("#h2h-b");
+    [a, b].forEach((sel, i) => {
+      sel.innerHTML = S.people.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+      sel.selectedIndex = i;
+      sel.onchange = () => {
+        if (a.value === b.value) (sel === a ? b : a).selectedIndex = (sel.selectedIndex + 1) % S.people.length;
+        versus();
+      };
+    });
+    function versus() {
+      const p = S.people.find(x => x.id === a.value), q = S.people.find(x => x.id === b.value);
+      const wins = (x, y) => x.months.filter((v, i) => v > y.months[i]).length;
+      const pw = wins(p, q), qw = wins(q, p);
+      const widest = Math.max(...p.months.map((v, i) => Math.abs(v - q.months[i]))) || 1;
+      $("#h2h").innerHTML = `<p class="score"><span><i style="background:${p.color}"></i>${p.name} <b>${pw}</b></span>
+          <span><b>${qw}</b> ${q.name}<i style="background:${q.color}"></i></span></p>
+        <p class="sub">months ahead${12 - pw - qw ? `, ${12 - pw - qw} tied` : ""}</p>` +
+        S.SHORT.map((m, i) => {
+          const d = p.months[i] - q.months[i], w = (Math.abs(d) / widest) * 100;
+          return `<div class="diff"><div class="left">${d > 0 ? `<em>+${fmt(d)}</em><i style="width:${w * 0.75}%;background:${p.color}"></i>` : ""}</div>
+            <span>${m}</span><div>${d < 0 ? `<i style="width:${w * 0.75}%;background:${q.color}"></i><em>+${fmt(-d)}</em>` : ""}</div></div>`;
+        }).join("");
+    }
+    versus();
+
+    $("#table").innerHTML = `<thead><tr><th>Month</th>${S.people.map(p => `<th>${p.name}</th>`).join("")}<th>Total</th></tr></thead><tbody>` +
+      S.MONTHS.map((m, i) => `<tr><th>${S.SHORT[i]}</th>${S.people.map(p => `<td class="${p.won.includes(i) || p.shared.includes(i) ? "top" : ""}">${fmt(p.months[i])}</td>`).join("")}<td>${fmt(S.monthTotals[i])}</td></tr>`).join("") +
+      `</tbody><tfoot><tr><th>Year</th>${S.people.map(p => `<td>${fmt(p.total)}</td>`).join("")}<td>${fmt(S.total)}</td></tr></tfoot>`;
+    $("#brewing").hidden = B.finalized;
+  }
+
+  function route() {
+    const on = location.hash === "#explore";
+    explore.hidden = !on;
+    story.parentElement.hidden = on;
+    story.hidden = on;
+    document.body.classList.toggle("exploring", on);
+    if (on && !built) buildExplore();
+    if (on) scrollTo(0, 0);
+  }
+  addEventListener("hashchange", route);
+
+  go(0);
+  route();
+  requestAnimationFrame(clock);
+})();
