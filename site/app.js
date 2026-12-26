@@ -340,11 +340,13 @@ Boba tea`.split("\n");
   scenes.push({
     theme: "sun", ms: 0,
     html: () => `<h2>Sing it with us</h2>
+      <div class="player"></div>
       <button class="start" data-start>${tapping ? "Tap as each line starts" : startedAt === null ? "Start lyrics" : "Restart lyrics"}</button>
       <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map(l => `<p>${l}</p>`).join("")}</div>
-      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Play \u266a Our song, close it, then tap Start lyrics."}</p>`,
+      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Press play, then tap Start lyrics."}</p>`,
     run: el => {
       const box = $(".lyrics", el), start = $("[data-start]", el);
+      loadSong();
       // scrolling the words must not turn the page
       box.addEventListener("pointerdown", e => e.stopPropagation());
       start.onclick = () => {
@@ -399,12 +401,11 @@ Boba tea`.split("\n");
 
   // ---------- story engine ----------
   const story = $("#story"), stage = $("#scene"), bars = $("#bars"), pauseBtn = $("#pause");
-  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, songOpen = false, last = null;
+  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, last = null;
 
   // One Suno player for the whole story. It is moved and hidden, never rebuilt, so the song keeps going.
-  const songBox = document.createElement("div"), songBtn = document.createElement("button");
+  const songBox = document.createElement("div");
   songBox.className = "songbox";
-  songBtn.className = "songbtn";
   function loadSong() {
     if (songBox.firstChild) return;
     const player = document.createElement("iframe");
@@ -413,15 +414,17 @@ Boba tea`.split("\n");
     player.allow = "autoplay; encrypted-media";
     songBox.appendChild(player);
   }
-  function placeSong() { // the player shows only while someone has it open
-    const shown = songOpen && Boolean(songBox.firstChild);
-    songBox.classList.toggle("shown", shown);
-    songBox.inert = !shown;
-    songBtn.hidden = index !== 0 && !$(".lyrics", stage); // first card and sing-along only
-    songBtn.textContent = songOpen ? "Close player" : "\u266a Our song";
-    songBtn.setAttribute("aria-expanded", songOpen);
+  function placeSong() {
+    const slot = $(".player", stage);
+    if (slot) { // sit exactly over the space the sing-along card leaves for it
+      let top = 0, left = 0;
+      for (let n = slot; n && n !== story; n = n.offsetParent) { top += n.offsetTop; left += n.offsetLeft; }
+      Object.assign(songBox.style, { top: top + "px", left: left + "px", width: slot.offsetWidth + "px" });
+    }
+    songBox.classList.toggle("shown", Boolean(slot));
+    songBox.inert = !slot;
   }
-  songBtn.onclick = () => { songOpen = !songOpen; if (songOpen) loadSong(); placeSong(); syncPause(); };
+  addEventListener("resize", placeSong);
   function closePhoto() {
     if (!viewing) return;
     viewing.remove();
@@ -447,7 +450,6 @@ Boba tea`.split("\n");
     frames.forEach(cancelAnimationFrame);
     frames = [];
     closePhoto();
-    songOpen = false;
     showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
@@ -460,7 +462,7 @@ Boba tea`.split("\n");
   }
 
   const syncPause = () => {
-    paused = stopped || held || songOpen || Boolean(viewing);
+    paused = stopped || held || Boolean(viewing);
     pauseBtn.textContent = stopped ? "Play" : "Pause";
   };
 
@@ -552,7 +554,7 @@ Boba tea`.split("\n");
 
   function route() {
     const on = location.hash === "#explore";
-    if (on) { songBox.replaceChildren(); songOpen = false; }
+    if (on) { songBox.replaceChildren(); }
     else placeSong();
     explore.hidden = !on;
     story.parentElement.hidden = on;
@@ -574,7 +576,7 @@ Boba tea`.split("\n");
     else if (m.type === "cup-key") document.dispatchEvent(new KeyboardEvent("keydown", { key: m.key }));
   });
   story.appendChild(frame);
-  story.append(songBox, songBtn);
+  story.append(songBox);
 
   go(0);
   route();
