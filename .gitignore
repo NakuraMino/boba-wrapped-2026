@@ -1,1 +1,4 @@
 .claude/
+# photos stay off GitHub: originals and the stripped copies
+photos/
+site/photos/
