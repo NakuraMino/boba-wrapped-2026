@@ -276,75 +276,91 @@
 
   // Sing-along: our words, sung on Suno. Its player loads only when someone taps.
   const SONG = "https://suno.com/embed/002fc911-d75b-422a-ad8b-c3a54246ae9e";
-  const WORDS = `[Intro]
-Hey! Who's thirsty?
+  // The words as written into the Suno song (v2 take, 92 seconds).
+  const LINES = `Hey, who's thirsty?
 Me! Me! Me!
-
-[Chorus]
 Boba tea! Boba tea!
-(Uh huh, uh huh!)
 Boba tea! Boba tea!
-(Uh huh, uh huh!)
-
-[Verse 1]
 Millicent's got the crown again
 Mino came back swinging
 Andressa's sipping steady
 Hear that tapioca singing
-
-[Verse 2]
+Boba tea! Boba tea!
+Shake it up, poke the top
+Chew chew chew, we'll never stop
 Millicent, fifty cups and counting
 Queen of the tapioca
 July came, she said "one more"
 Staff all know her at the door
-
-[Verse 3]
 Mino, February, zero cups
 Mino, are you okay?
 Then July, came back swinging
 Eight whole cups, the angels singing
-
-[Verse 4]
 Andressa, never rushing, never stressed
 Andressa knows what's best
 While the others fill it up
 She's at peace with one good cup
+Boba tea, boba tea
+Boba tea, boba tea
+Hey, that's the last pearl
+Hot boba tea, hot boba tea
+Hot boba tea, hot boba tea
+Hot boba tea
+Boba tea`.split("\n");
+  // Start time of each line in seconds. Empty = spread them evenly (a guess).
+  // Open the site with ?time to tap the real times along with the song.
+  const TIMES = [];
+  const tapping = new URLSearchParams(location.search).has("time");
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem("boba-times")) || []; } catch (e) {}
+  const times = () => saved.length === LINES.length ? saved
+    : TIMES.length === LINES.length ? TIMES : LINES.map((l, i) => 4 + i * (84 / LINES.length));
+  let startedAt = null; // when "Start lyrics" was tapped; keeps counting while other cards show
+  let taps = [];
 
-[Bridge]
-Less sugar (less sugar!)
-Extra ice (extra ice!)
-Said I'd only get one
-Then I got it twice
-My wallet's crying (boo hoo!)
-My jaw is sore (so sore!)
-My dentist called me
-I said "one more!"
+  function followLyrics() {
+    const box = $(".lyrics", stage);
+    if (!box || tapping || startedAt === null) return;
+    const t = (performance.now() - startedAt) / 1000;
+    if (t > 95) { startedAt = null; $("[data-start]", stage).textContent = "Start lyrics"; return; }
+    const at = times();
+    let now = -1;
+    while (now + 1 < at.length && at[now + 1] <= t) now++;
+    light(box, now);
+  }
+  function light(box, now) {
+    if (box.dataset.now === String(now)) return;
+    box.dataset.now = now;
+    [...box.children].forEach((p, i) => p.classList.toggle("on", i === now));
+    const line = box.children[Math.max(0, now)];
+    box.scrollTo({ top: line.offsetTop - box.clientHeight / 2 + line.offsetHeight / 2, behavior: reduced ? "auto" : "smooth" });
+  }
+  setInterval(followLyrics, 200);
 
-[Final Chorus]
-Boba tea! Boba tea!
-(A hundred thirty cups!)
-Boba tea! Boba tea!
-(We're never giving up!)
-
-[Outro]
-(slurp)
-...is that the last pearl?`;
   scenes.push({
     theme: "sun", ms: 0,
     html: () => `<h2>Sing it with us</h2>
-      <div class="player" data-player><button class="play" data-play>Load the song</button>
+      <div class="player"><button class="play" data-play>Load the song</button>
         <small>Plays from Suno</small></div>
-      <div class="lyrics" tabindex="0" aria-label="Lyrics">${WORDS}</div>`,
+      <button class="start" data-start>${tapping ? "Tap as each line starts" : startedAt === null ? "Start lyrics" : "Restart lyrics"}</button>
+      <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map(l => `<p>${l}</p>`).join("")}</div>
+      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Press play, then tap Start lyrics."}</p>`,
     run: el => {
-      const box = $(".lyrics", el);
+      const box = $(".lyrics", el), start = $("[data-start]", el);
       // scrolling the words must not turn the page
       box.addEventListener("pointerdown", e => e.stopPropagation());
-      $("[data-play]", el).onclick = () => {
-        const frameEl = document.createElement("iframe");
-        frameEl.src = SONG;
-        frameEl.title = "Our boba song";
-        frameEl.allow = "autoplay; encrypted-media";
-        $("[data-player]", el).replaceChildren(frameEl);
+      $("[data-play]", el).onclick = () => { loadSong(); placeSong(); };
+      start.onclick = () => {
+        if (!tapping) { startedAt = performance.now(); start.textContent = "Restart lyrics"; delete box.dataset.now; return followLyrics(); }
+        // timing mode: the first tap marks the song's start, each later tap marks a line
+        if (startedAt === null || taps.length === LINES.length) { startedAt = performance.now(); taps = []; start.textContent = "Tap: line 1"; return; }
+        taps.push(Math.round((performance.now() - startedAt) / 100) / 10);
+        light(box, taps.length - 1);
+        if (taps.length < LINES.length) { start.textContent = "Tap: line " + (taps.length + 1); return; }
+        saved = taps.slice();
+        try { localStorage.setItem("boba-times", JSON.stringify(saved)); } catch (e) {}
+        start.textContent = "Done! Tap to redo";
+        $(".hint", el).textContent = "Send this to Claude: " + JSON.stringify(saved);
       };
     }
   });
@@ -386,7 +402,37 @@ Boba tea! Boba tea!
 
   // ---------- story engine ----------
   const story = $("#story"), stage = $("#scene"), bars = $("#bars"), pauseBtn = $("#pause");
-  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, last = null;
+  let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, songOpen = false, last = null;
+
+  // One Suno player for the whole story. It is moved and hidden, never rebuilt, so the song keeps going.
+  const songBox = document.createElement("div"), songBtn = document.createElement("button");
+  songBox.className = "songbox";
+  songBtn.className = "songbtn";
+  function loadSong() {
+    if (songBox.firstChild) return;
+    const player = document.createElement("iframe");
+    player.src = SONG;
+    player.title = "Our boba song";
+    player.allow = "autoplay; encrypted-media";
+    songBox.appendChild(player);
+  }
+  function placeSong() {
+    const slot = $(".player", stage), loaded = Boolean(songBox.firstChild);
+    const shown = loaded && Boolean(slot || songOpen);
+    let top = 64, left = 16, width = story.clientWidth - 32;
+    if (slot) { // sit exactly over the space the sing-along card leaves for it
+      top = 0; left = 0; width = slot.offsetWidth;
+      for (let n = slot; n && n !== story; n = n.offsetParent) { top += n.offsetTop; left += n.offsetLeft; }
+    }
+    Object.assign(songBox.style, { top: top + "px", left: left + "px", width: width + "px" });
+    songBox.classList.toggle("shown", shown);
+    songBox.inert = !shown;
+    songBtn.hidden = Boolean(slot);
+    songBtn.textContent = songOpen ? "Close player" : "\u266a Our song";
+    songBtn.setAttribute("aria-expanded", songOpen);
+  }
+  songBtn.onclick = () => { songOpen = !songOpen; if (songOpen) loadSong(); placeSong(); syncPause(); };
+  addEventListener("resize", placeSong);
   function closePhoto() {
     if (!viewing) return;
     viewing.remove();
@@ -412,17 +458,20 @@ Boba tea! Boba tea!
     frames.forEach(cancelAnimationFrame);
     frames = [];
     closePhoto();
+    songOpen = false;
     showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
     story.style.setProperty("--person", sc.color || "");
     stage.innerHTML = `<div class="scene">${sc.html()}</div>`;
     if (sc.run) sc.run(stage.firstElementChild);
+    placeSong();
+    syncPause();
     [...bars.children].forEach((b, n) => (b.firstChild.style.width = n < index || (n === index && (!sc.ms || reduced)) ? "100%" : "0"));
   }
 
   const syncPause = () => {
-    paused = stopped || held || Boolean(viewing);
+    paused = stopped || held || songOpen || Boolean(viewing);
     pauseBtn.textContent = stopped ? "Play" : "Pause";
   };
 
@@ -440,7 +489,7 @@ Boba tea! Boba tea!
 
   let down = null, holdTimer;
   story.addEventListener("pointerdown", e => {
-    if (e.target.closest("button, a")) return;
+    if (e.target.closest("button, a, .songbox")) return;
     down = { x: e.clientX, t: performance.now() };
     holdTimer = setTimeout(() => { held = true; syncPause(); }, 250);
   });
@@ -514,7 +563,8 @@ Boba tea! Boba tea!
 
   function route() {
     const on = location.hash === "#explore";
-    if (on) stage.querySelectorAll(".player iframe").forEach(n => n.remove());
+    if (on) { songBox.replaceChildren(); songOpen = false; }
+    else placeSong();
     explore.hidden = !on;
     story.parentElement.hidden = on;
     story.hidden = on;
@@ -535,6 +585,7 @@ Boba tea! Boba tea!
     else if (m.type === "cup-key") document.dispatchEvent(new KeyboardEvent("keydown", { key: m.key }));
   });
   story.appendChild(frame);
+  story.append(songBox, songBtn);
 
   go(0);
   route();
