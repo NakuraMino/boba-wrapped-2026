@@ -2,3 +2,6 @@
 # photos stay off GitHub: originals and the stripped copies
 photos/
 site/photos/
+# the song and raw recordings stay off GitHub
+recording*
+site/song.wav

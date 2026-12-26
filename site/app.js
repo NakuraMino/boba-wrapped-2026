@@ -274,9 +274,10 @@
     run: el => countUp($("[data-count]", el), p.total)
   }));
 
-  // Sing-along: our words, sung on Suno. Its player loads only when someone taps.
-  const SONG = "https://suno.com/embed/002fc911-d75b-422a-ad8b-c3a54246ae9e";
-  // The words as written into the Suno song (v2 take, 92 seconds).
+  // Our song, made on Suno. The speaker button starts and stops it on any card.
+  const song = new Audio("song.wav");
+  song.loop = true;
+  song.preload = "none";
   const LINES = `Hey, who's thirsty?
 Me! Me! Me!
 Boba tea! Boba tea!
@@ -314,18 +315,15 @@ Boba tea`.split("\n");
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem("boba-times")) || []; } catch (e) {}
   const times = () => saved.length === LINES.length ? saved
-    : TIMES.length === LINES.length ? TIMES : LINES.map((l, i) => 4 + i * (84 / LINES.length));
-  let startedAt = null; // when "Start lyrics" was tapped; keeps counting while other cards show
+    : TIMES.length === LINES.length ? TIMES : LINES.map((l, i) => 3 + i * (87 / LINES.length));
   let taps = [];
 
   function followLyrics() {
     const box = $(".lyrics", stage);
-    if (!box || tapping || startedAt === null) return;
-    const t = (performance.now() - startedAt) / 1000;
-    if (t > 95) { startedAt = null; $("[data-start]", stage).textContent = "Start lyrics"; return; }
+    if (!box || tapping || (song.paused && !song.currentTime)) return;
     const at = times();
     let now = -1;
-    while (now + 1 < at.length && at[now + 1] <= t) now++;
+    while (now + 1 < at.length && at[now + 1] <= song.currentTime) now++;
     light(box, now);
   }
   function light(box, now) {
@@ -335,30 +333,27 @@ Boba tea`.split("\n");
     const line = box.children[Math.max(0, now)];
     box.scrollTo({ top: line.offsetTop - box.clientHeight / 2 + line.offsetHeight / 2, behavior: reduced ? "auto" : "smooth" });
   }
-  setInterval(followLyrics, 200);
+  song.ontimeupdate = followLyrics;
 
   scenes.push({
     theme: "sun", ms: 0,
     html: () => `<h2>Sing it with us</h2>
-      <div class="player"></div>
-      <button class="start" data-start>${tapping ? "Tap as each line starts" : startedAt === null ? "Start lyrics" : "Restart lyrics"}</button>
+      ${tapping ? `<button class="start" data-tap>Tap to begin timing</button>` : ""}
       <div class="lyrics" tabindex="0" aria-label="Lyrics">${LINES.map(l => `<p>${l}</p>`).join("")}</div>
-      <p class="hint">${tapping ? "Press play, tap the button, then tap again as each line starts." : "Press play, then tap Start lyrics."}</p>`,
+      <p class="hint">${tapping ? "Tap once to start the song, then once as each line starts." : "Tap Unmute to hear it."}</p>`,
     run: el => {
-      const box = $(".lyrics", el), start = $("[data-start]", el);
-      loadSong();
+      const box = $(".lyrics", el), tap = $("[data-tap]", el);
       // scrolling the words must not turn the page
       box.addEventListener("pointerdown", e => e.stopPropagation());
-      start.onclick = () => {
-        if (!tapping) { startedAt = performance.now(); start.textContent = "Restart lyrics"; delete box.dataset.now; return followLyrics(); }
-        // timing mode: the first tap marks the song's start, each later tap marks a line
-        if (startedAt === null || taps.length === LINES.length) { startedAt = performance.now(); taps = []; start.textContent = "Tap: line 1"; return; }
-        taps.push(Math.round((performance.now() - startedAt) / 100) / 10);
+      followLyrics();
+      if (tap) tap.onclick = () => {
+        if (song.paused || taps.length === LINES.length) { taps = []; song.currentTime = 0; setSound(true); tap.textContent = "Tap: line 1"; return; }
+        taps.push(Math.round(song.currentTime * 10) / 10);
         light(box, taps.length - 1);
-        if (taps.length < LINES.length) { start.textContent = "Tap: line " + (taps.length + 1); return; }
+        if (taps.length < LINES.length) { tap.textContent = "Tap: line " + (taps.length + 1); return; }
         saved = taps.slice();
         try { localStorage.setItem("boba-times", JSON.stringify(saved)); } catch (e) {}
-        start.textContent = "Done! Tap to redo";
+        tap.textContent = "Done! Tap to redo";
         $(".hint", el).textContent = "Send this to Claude: " + JSON.stringify(saved);
       };
     }
@@ -403,28 +398,20 @@ Boba tea`.split("\n");
   const story = $("#story"), stage = $("#scene"), bars = $("#bars"), pauseBtn = $("#pause");
   let index = 0, elapsed = 0, paused = false, stopped = false, held = false, viewing = null, last = null;
 
-  // One Suno player for the whole story. It is moved and hidden, never rebuilt, so the song keeps going.
-  const songBox = document.createElement("div");
-  songBox.className = "songbox";
-  function loadSong() {
-    if (songBox.firstChild) return;
-    const player = document.createElement("iframe");
-    player.src = SONG;
-    player.title = "Our boba song";
-    player.allow = "autoplay; encrypted-media";
-    songBox.appendChild(player);
+  // The speaker button: unmute starts the song, mute stops it where it is.
+  const songBtn = document.createElement("button");
+  songBtn.className = "songbtn";
+  const paintSound = () => {
+    songBtn.textContent = song.paused ? "\ud83d\udd07 Unmute" : "\ud83d\udd0a Mute";
+    songBtn.setAttribute("aria-pressed", !song.paused);
+  };
+  function setSound(on) {
+    if (on) song.play().catch(() => { songBtn.textContent = "No sound"; });
+    else song.pause();
   }
-  function placeSong() {
-    const slot = $(".player", stage);
-    if (slot) { // sit exactly over the space the sing-along card leaves for it
-      let top = 0, left = 0;
-      for (let n = slot; n && n !== story; n = n.offsetParent) { top += n.offsetTop; left += n.offsetLeft; }
-      Object.assign(songBox.style, { top: top + "px", left: left + "px", width: slot.offsetWidth + "px" });
-    }
-    songBox.classList.toggle("shown", Boolean(slot));
-    songBox.inert = !slot;
-  }
-  addEventListener("resize", placeSong);
+  song.onplay = song.onpause = paintSound;
+  paintSound();
+  songBtn.onclick = () => setSound(song.paused);
   function closePhoto() {
     if (!viewing) return;
     viewing.remove();
@@ -456,7 +443,6 @@ Boba tea`.split("\n");
     story.style.setProperty("--person", sc.color || "");
     stage.innerHTML = `<div class="scene">${sc.html()}</div>`;
     if (sc.run) sc.run(stage.firstElementChild);
-    placeSong();
     syncPause();
     [...bars.children].forEach((b, n) => (b.firstChild.style.width = n < index || (n === index && (!sc.ms || reduced)) ? "100%" : "0"));
   }
@@ -480,7 +466,7 @@ Boba tea`.split("\n");
 
   let down = null, holdTimer;
   story.addEventListener("pointerdown", e => {
-    if (e.target.closest("button, a, .songbox")) return;
+    if (e.target.closest("button, a")) return;
     down = { x: e.clientX, t: performance.now() };
     holdTimer = setTimeout(() => { held = true; syncPause(); }, 250);
   });
@@ -554,8 +540,7 @@ Boba tea`.split("\n");
 
   function route() {
     const on = location.hash === "#explore";
-    if (on) { songBox.replaceChildren(); }
-    else placeSong();
+    if (on) { song.pause(); }
     explore.hidden = !on;
     story.parentElement.hidden = on;
     story.hidden = on;
@@ -576,7 +561,7 @@ Boba tea`.split("\n");
     else if (m.type === "cup-key") document.dispatchEvent(new KeyboardEvent("keydown", { key: m.key }));
   });
   story.appendChild(frame);
-  story.append(songBox);
+  story.append(songBtn);
 
   go(0);
   route();
