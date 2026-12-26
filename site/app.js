@@ -46,21 +46,6 @@
     </svg>`;
   }
 
-  function map() {
-    const marks = S.people.map((p, i) => {
-      const main = p.pins[p.pins.length - 1];
-      return p.pins.map(pin => `<circle cx="${pin.x}" cy="${pin.y}" r="9" fill="${p.color}" class="ring"/>`).join("") +
-        `<g transform="translate(${main.x} ${main.y - 12}) scale(0.85)"><g class="drop" style="animation-delay:${0.3 + i * 0.35}s">
-          <rect x="4" y="-78" width="6" height="30" rx="2" fill="#6b4a3a" transform="rotate(12)"/>
-          <path d="M-22 -52H22L16 0H-16Z" fill="${p.color}"/><rect x="-25" y="-57" width="50" height="7" rx="3.5" fill="#6b4a3a"/>
-          <circle cx="-7" cy="-8" r="4.5" fill="#6b4a3a"/><circle cx="4" cy="-8" r="4.5" fill="#6b4a3a"/><circle cx="-2" cy="-17" r="4.5" fill="#6b4a3a"/>
-        </g></g>`;
-    }).join("");
-    return `<svg class="map" viewBox="0 0 600 340" role="img" aria-label="Map of ${S.people.map(p => p.city).join(", ")}">
-      <path class="land" d="M62 44L150 56L300 66L350 72L392 86L412 72L440 104L470 122L500 118L540 92L566 80L580 106L556 128L524 164L512 196L520 214L494 246L476 262L500 318L482 324L456 284L414 278L372 286L330 280L300 324L268 296L246 262L204 262L168 244L110 232L70 188L50 130Z"/>
-      ${marks}</svg>`;
-  }
-
   const confetti = () => reduced ? "" : `<div class="confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, i) =>
     `<i style="left:${(i * 37) % 100}%;animation-delay:${(i % 12) * 0.18}s;background:${i % 4 === 3 ? "#c4a58f" : S.people[i % S.people.length].color}"></i>`).join("")}</div>`;
 
@@ -122,12 +107,6 @@
       if (cupReady) { $("[data-count]", el).textContent = "0"; showCup(true); }
       else countUp($("[data-count]", el), S.total, 2000);
     }
-  });
-
-  scenes.push({
-    theme: "cream", ms: 7500,
-    html: () => `<h2>Three cities,<br>one habit</h2>${map()}
-      <ul class="rows">${S.people.map(p => `<li><i style="background:${p.color}"></i><span><b>${p.name}</b><small>${p.city}</small></span></li>`).join("")}</ul>`
   });
 
   const monthRows = i => `<ul class="rows">${[...S.people].sort((a, b) => b.months[i] - a.months[i]).map(p =>
@@ -202,7 +181,7 @@
     }
   });
 
-  // Each month: the crown hops to whoever drank most, and the pie shows everyone's share so far.
+  // Month by month: the crown sits on whoever has the most so far, and the pie shows everyone's share.
   const crownArt = `<svg viewBox="0 0 48 32" aria-hidden="true"><path d="M5 29L2 6L14 16L24 2L34 16L46 6L43 29Z" fill="#f5cf6a" stroke="#4e382e" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
   function shares(month) {
     const all = S.people.reduce((t, p) => t + p.cumulative[month], 0) || 1;
@@ -229,30 +208,30 @@
     theme: "cream", ms: 14000,
     html: () => `<h2>Who wore<br>the crown?</h2>
       <p class="kicker" data-month></p>
-      <svg class="pie" viewBox="0 0 100 100" role="img" data-pie></svg>
-      <p class="hint">Share of all your boba so far</p>
       <div class="court">
         <span class="crown" data-crown>${crownArt}</span><span class="crown" data-crown>${crownArt}</span>
         ${S.people.map(p => `<div>${mascot(p, { dressed: false })}<b>${p.name}</b><em data-share></em><small data-had></small></div>`).join("")}
       </div>
+      <svg class="pie" viewBox="0 0 100 100" role="img" data-pie></svg>
+      <p class="hint">Share of all your boba so far</p>
       <p class="lead" data-tally></p>`,
     run: el => {
       const all = s => el.querySelectorAll(s);
       let shown = -1, from = shares(0);
       const show = month => {
         const to = shares(month);
-        const top = Math.max(...S.people.map(p => p.months[month]));
-        const kings = S.people.map((p, i) => i).filter(i => S.people[i].months[month] === top);
-        $("[data-month]", el).textContent = S.MONTHS[month] + (kings.length > 1 ? ": a tie!" : "");
+        const top = Math.max(...S.people.map(p => p.cumulative[month]));
+        const kings = S.people.map((p, i) => i).filter(i => S.people[i].cumulative[month] === top);
+        $("[data-month]", el).textContent = "Through " + S.MONTHS[month] + (kings.length > 1 ? ": a tie!" : "");
         all("[data-crown]").forEach((crown, n) => {
           const i = kings[Math.min(n, kings.length - 1)];
           crown.style.left = ((i + 0.5) / S.people.length) * 100 + "%";
           crown.style.opacity = n < kings.length ? 1 : 0;
         });
-        all("[data-had]").forEach((node, i) => (node.textContent = `${fmt(S.people[i].months[month])} in ${S.SHORT[month]}`));
+        all("[data-had]").forEach((node, i) => (node.textContent = `${fmt(S.people[i].cumulative[month])} so far`));
         wholePercents(to).forEach((v, i) => (all("[data-share]")[i].textContent = v + "%"));
         $("[data-pie]", el).setAttribute("aria-label", S.people.map((p, i) => `${p.name} ${wholePercents(to)[i]}%`).join(", "));
-        $("[data-tally]", el).textContent = month < 11 ? "" : "Crowns: " + S.people.map(p => `${p.name} ${p.won.length + p.shared.length}`).join(", ");
+        $("[data-tally]", el).textContent = month < 11 ? "" : `${kings.map(i => S.people[i].name).join(" and ")} ${kings.length > 1 ? "share" : "takes"} the crown`;
       };
       let last = from;
       tween(12 * 850, k => {
