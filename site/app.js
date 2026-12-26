@@ -274,6 +274,51 @@
     run: el => countUp($("[data-count]", el), p.total)
   }));
 
+  // Sing-along: our own tune and words. Silent until someone taps play.
+  const song = new Audio("boba-song.wav");
+  song.preload = "none";
+  const lyrics = [ // [starts at (seconds), words]
+    [3.2, "Boba tea! Boba tea!"],
+    [4.8, "Uh huh, uh huh!"],
+    [6.4, "Boba tea! Boba tea!"],
+    [8.0, "Uh huh, uh huh!"],
+    [9.6, "Millicent’s got the crown again"],
+    [11.2, "Mino came back swinging"],
+    [12.8, "Andressa’s sipping steady"],
+    [14.4, "Hear that tapioca singing"],
+    [16.0, "Boba tea! Boba tea!"],
+    [17.6, "Uh huh, uh huh!"],
+    [19.2, "Boba tea! Boba tea!"],
+    [20.8, "Uh huh, uh huh!"],
+    [22.4, "Boba tea!"]
+  ];
+  let wantSong = false;
+  scenes.push({
+    theme: "sun", ms: 0,
+    html: () => `<h2>Sing it<br>with us</h2>
+      <div class="gang" data-band>${S.people.map(p => mascot(p, { dressed: false })).join("")}</div>
+      <p class="line" data-line aria-live="off">A boba chant, made for you three.</p>
+      <button class="play" data-play>Play the song</button>`,
+    run: el => {
+      const btn = $("[data-play]", el), line = $("[data-line]", el), band = $("[data-band]", el);
+      const paint = () => {
+        const cue = lyrics.filter(c => song.currentTime >= c[0]).pop();
+        line.textContent = cue ? cue[1] : "Here it comes\u2026";
+      };
+      song.ontimeupdate = () => { if (wantSong) paint(); };
+      song.onplay = () => { btn.textContent = "Stop"; band.classList.add("dancing"); };
+      song.onpause = () => { btn.textContent = "Play the song"; band.classList.remove("dancing"); };
+      btn.onclick = () => {
+        wantSong = song.paused;
+        if (!wantSong) return song.pause();
+        if (stopped) { stopped = false; syncPause(); }
+        song.currentTime = 0;
+        song.play().catch(() => { line.textContent = "Couldn\u2019t play the song."; });
+      };
+    }
+  });
+  const stopSong = () => { wantSong = false; song.pause(); };
+
   scenes.push({
     theme: "brown", ms: 0,
     html: () => `<div class="preview" data-preview></div>
@@ -337,6 +382,7 @@
     frames.forEach(cancelAnimationFrame);
     frames = [];
     closePhoto();
+    stopSong();
     showCup(false);
     const sc = scenes[index];
     story.dataset.theme = sc.theme;
@@ -349,6 +395,7 @@
   const syncPause = () => {
     paused = stopped || held || Boolean(viewing);
     pauseBtn.textContent = stopped ? "Play" : "Pause";
+    if (wantSong && !song.ended) paused ? song.pause() : song.play().catch(() => {});
   };
 
   function clock(now) {
@@ -439,6 +486,7 @@
 
   function route() {
     const on = location.hash === "#explore";
+    if (on) stopSong();
     explore.hidden = !on;
     story.parentElement.hidden = on;
     story.hidden = on;

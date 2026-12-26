@@ -126,6 +126,14 @@ p { margin: 0; }
   border: 0; background: rgba(60,42,32,.92); color: #fff9f0; font: 500 16px var(--font); cursor: pointer; }
 .viewer img { max-width: 100%; max-height: 80%; border: 8px solid #fffdf9; border-radius: 6px; }
 
+/* sing-along */
+.line { min-height: 2.6em; font-size: 22px; font-weight: 700; }
+.play { padding: 14px 30px; border: 0; border-radius: 999px; background: var(--ink); color: #fff9f0; font: 700 18px var(--font); cursor: pointer; }
+.dancing > * { animation: bop .4s ease-in-out infinite alternate; }
+.dancing > :nth-child(2) { animation-delay: -.4s; }
+@keyframes bop { from { transform: translateY(0) rotate(-6deg); } to { transform: translateY(-14px) rotate(6deg); } }
+@media (prefers-reduced-motion: reduce) { .dancing > * { animation: none; } }
+
 /* mascots */
 .mascot { width: auto; height: 100px; flex: none; }
 .gang { display: flex; justify-content: center; gap: 12px; }
