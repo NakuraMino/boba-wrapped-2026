@@ -203,9 +203,67 @@
     }
   });
 
+  // Each month: the crown hops to whoever drank most, and the pie shows everyone's share so far.
+  const crownArt = `<svg viewBox="0 0 48 32" aria-hidden="true"><path d="M5 29L2 6L14 16L24 2L34 16L46 6L43 29Z" fill="#f5cf6a" stroke="#4e382e" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+  function shares(month) {
+    const all = S.people.reduce((t, p) => t + p.cumulative[month], 0) || 1;
+    return S.people.map(p => p.cumulative[month] / all);
+  }
+  function wholePercents(parts) { // rounded so they always add to 100
+    const out = parts.map(v => Math.floor(v * 100));
+    parts.map((v, i) => [v * 100 - out[i], i]).sort((x, y) => y[0] - x[0])
+      .slice(0, 100 - out.reduce((x, y) => x + y, 0)).forEach(([, i]) => out[i]++);
+    return out;
+  }
+  function pie(parts) {
+    let from = 0;
+    const at = v => `${50 + 48 * Math.sin(v * 2 * Math.PI)} ${50 - 48 * Math.cos(v * 2 * Math.PI)}`;
+    return parts.map((v, i) => {
+      const to = from + v;
+      const d = `M50 50L${at(from)}A48 48 0 ${v > 0.5 ? 1 : 0} 1 ${at(to)}Z`;
+      from = to;
+      return `<path d="${d}" fill="${S.people[i].color}" stroke="#fff9f0" stroke-width="1.5" stroke-linejoin="round"/>`;
+    }).join("");
+  }
+
   scenes.push({
-    theme: "cream", ms: 9000,
-    html: () => `<h2>Your year in cups</h2>${calendar()}`
+    theme: "cream", ms: 14000,
+    html: () => `<h2>Who wore<br>the crown?</h2>
+      <p class="kicker" data-month></p>
+      <svg class="pie" viewBox="0 0 100 100" role="img" data-pie></svg>
+      <p class="hint">Share of all your boba so far</p>
+      <div class="court">
+        <span class="crown" data-crown>${crownArt}</span><span class="crown" data-crown>${crownArt}</span>
+        ${S.people.map(p => `<div>${mascot(p, { dressed: false })}<b>${p.name}</b><em data-share></em><small data-had></small></div>`).join("")}
+      </div>
+      <p class="lead" data-tally></p>`,
+    run: el => {
+      const all = s => el.querySelectorAll(s);
+      let shown = -1, from = shares(0);
+      const show = month => {
+        const to = shares(month);
+        const top = Math.max(...S.people.map(p => p.months[month]));
+        const kings = S.people.map((p, i) => i).filter(i => S.people[i].months[month] === top);
+        $("[data-month]", el).textContent = S.MONTHS[month] + (kings.length > 1 ? ": a tie!" : "");
+        all("[data-crown]").forEach((crown, n) => {
+          const i = kings[Math.min(n, kings.length - 1)];
+          crown.style.left = ((i + 0.5) / S.people.length) * 100 + "%";
+          crown.style.opacity = n < kings.length ? 1 : 0;
+        });
+        all("[data-had]").forEach((node, i) => (node.textContent = `${fmt(S.people[i].months[month])} in ${S.SHORT[month]}`));
+        wholePercents(to).forEach((v, i) => (all("[data-share]")[i].textContent = v + "%"));
+        $("[data-pie]", el).setAttribute("aria-label", S.people.map((p, i) => `${p.name} ${wholePercents(to)[i]}%`).join(", "));
+        $("[data-tally]", el).textContent = month < 11 ? "" : "Crowns: " + S.people.map(p => `${p.name} ${p.won.length + p.shared.length}`).join(", ");
+      };
+      let last = from;
+      tween(12 * 850, k => {
+        const t = k * 12, month = Math.min(11, Math.floor(t));
+        if (month !== shown) { from = shown < 0 ? shares(month) : last; shown = month; show(month); }
+        const ease = reduced ? 1 : Math.min(1, (t - month) * 2.5);
+        last = shares(month).map((v, i) => from[i] + (v - from[i]) * ease);
+        $("[data-pie]", el).innerHTML = pie(last);
+      }, 500);
+    }
   });
 
   S.people.forEach(p => scenes.push({

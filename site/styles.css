@@ -107,6 +107,17 @@ p { margin: 0; }
 #cup3d { position: absolute; border: 0; visibility: hidden; left: 0; top: 0; width: 320px; height: 420px; }
 #cup3d.on { visibility: visible; }
 
+/* crown and pie */
+.pie { width: auto; height: clamp(130px, 22vh, 190px); }
+.court { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; padding-top: 30px; }
+.court > div { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.court .mascot { height: clamp(64px, 11vh, 96px); }
+.court b { font-weight: 600; font-size: 15px; }
+.court em { font-style: normal; font-weight: 700; font-size: 30px; font-variant-numeric: tabular-nums; }
+.court small { font-size: 13px; }
+.crown { position: absolute; top: 4px; width: 46px; margin-left: -23px; transition: left .35s cubic-bezier(.3,.7,.5,1.4), opacity .2s; }
+.crown svg { display: block; width: 100%; }
+
 /* mascots */
 .mascot { width: auto; height: 100px; flex: none; }
 .gang { display: flex; justify-content: center; gap: 12px; }
