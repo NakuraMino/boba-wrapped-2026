@@ -278,10 +278,14 @@
   const song = new Audio("song.wav");
   song.loop = true;
   song.preload = "none";
+  // What the recording sings, with each line's start in seconds (from a Whisper transcription).
   const LINES = `Hey, who's thirsty?
 Me! Me! Me!
+Boba tea!
+Boba tea!
 Boba tea! Boba tea!
 Boba tea! Boba tea!
+Yeah, crown again!
 Millicent's got the crown again
 Mino came back swinging
 Andressa's sipping steady
@@ -301,16 +305,15 @@ Andressa, never rushing, never stressed
 Andressa knows what's best
 While the others fill it up
 She's at peace with one good cup
-Boba tea, boba tea
-Boba tea, boba tea
+♪
 Hey, that's the last pearl
+♪ (mumble along) ♪
 Hot boba tea, hot boba tea
 Hot boba tea, hot boba tea
-Hot boba tea
-Boba tea`.split("\n");
-  // Start time of each line in seconds. Empty = spread them evenly (a guess).
+Hot boba tea!`.split("\n");
+  // Start time of each line in seconds.
   // Open the site with ?time to tap the real times along with the song.
-  const TIMES = [];
+  const TIMES = [1.3, 4.6, 6.9, 8.6, 10.2, 11.9, 13.4, 14.6, 16.3, 17.7, 19.1, 20.8, 22.3, 24.3, 27.0, 29.5, 30.7, 33.5, 35.4, 36.7, 38.4, 39.9, 42.3, 44.1, 45.5, 47.5, 51.0, 60.6, 63.7, 80.2, 83.3, 86.6];
   const tapping = new URLSearchParams(location.search).has("time");
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem("boba-times")) || []; } catch (e) {}
