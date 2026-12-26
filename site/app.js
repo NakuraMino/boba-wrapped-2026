@@ -210,7 +210,7 @@
 
   S.people.forEach(p => scenes.push({
     theme: "person", color: p.color, ms: 8000,
-    html: () => `<p class="kicker">${p.name} · ${p.city}</p>
+    html: () => `<p class="kicker">${p.name}</p>
       ${mascot(p)}
       <h1>${p.title}</h1>
       <div class="big" data-count></div><p class="lead">bobas</p>
